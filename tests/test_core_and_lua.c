@@ -12,7 +12,7 @@
 
 static bool stub_held[CW_BUTTON_COUNT];
 static int stub_polls, stub_presents;
-static bool stub_showed_error;
+static bool stub_showed_error, stub_sprite_fails;
 
 /* What the player sent to the audio hooks. */
 static CwAudioCommand stub_audio[CW_AUDIO_CAPACITY];
@@ -48,9 +48,11 @@ void platform_unload_sprites(void) {}
 
 bool platform_prepare_sprites(const CwCore *core, const char *dir, CwError *error)
 {
-    (void)core;
     (void)dir;
-    (void)error;
+    if (stub_sprite_fails && core->sprite_count) {
+        snprintf(error->message, sizeof error->message, "Cannot load %s", core->sprites[0]);
+        return false;
+    }
     return true;
 }
 
@@ -74,7 +76,7 @@ void platform_present(const CwCore *core, const CwError *error)
 
 static int checks, failures;
 static Player player;
-static const char *starter_dir, *game_dir;
+static const char *starter_dir, *game_dir, *suite_dir;
 
 static void check(bool ok, const char *text, int line)
 {
@@ -160,6 +162,44 @@ static void test_starter(void)
     player_frame(&starter, STEP);
     CHECK(starter.core.draw_count == 3 && starter.core.draws[2].x == 152);
     player_shutdown(&starter);
+}
+
+static void tap(Player *p, CwButton key)
+{
+    stub_held[key] = true;
+    player_frame(p, STEP);
+    stub_held[key] = false;
+    player_frame(p, STEP);
+}
+
+static void test_wii_suite(void)
+{
+    static Player suite;
+    player_init(&suite, suite_dir);
+    for (int i = 0; i < 120; i++) player_frame(&suite, STEP);
+    CHECK(!suite.paused && suite.core.sprite_count == 2);
+    tap(&suite, CW_RIGHT);
+    clear_stub_audio();
+    tap(&suite, CW_A);
+    CHECK(stub_audio_count == 20 && !strcmp(stub_audio_path, "assets/blip.wav"));
+    tap(&suite, CW_B);
+    CHECK(stub_audio_count == 21 && stub_audio[20].kind == CW_AUDIO_PLAY_MUSIC
+          && !stub_audio[20].loop);
+    tap(&suite, CW_B);
+    CHECK(stub_audio_count == 22 && stub_audio[21].loop);
+    tap(&suite, CW_START);
+    CHECK(stub_audio_count == 23 && stub_audio[22].kind == CW_AUDIO_STOP_MUSIC);
+    tap(&suite, CW_RIGHT);
+    tap(&suite, CW_A);
+    CHECK(suite.paused && strstr(suite.error.message, "Deliberate suite error"));
+    player_reload(&suite);
+    tap(&suite, CW_LEFT);
+    tap(&suite, CW_B);
+    CHECK(suite.paused && strstr(suite.error.message, "too long"));
+    player_reload(&suite);
+    player_frame(&suite, STEP);
+    CHECK(!suite.paused && !stub_showed_error && suite.core.sprite_count == 2);
+    player_shutdown(&suite);
 }
 
 /* Keep exercising the original quick-script starter alongside the sprite game. */
@@ -353,6 +393,60 @@ static void test_callbacks(void)
     CHECK(error_is("main.lua", 1, "too long"));
 }
 
+static void test_object_edges(void)
+{
+    load("local o,C=object(),component('Counter') local starts,ticks,frame=0,0,0 "
+         "function C:start() starts=starts+1 end function C:update() ticks=ticks+1 end "
+         "o:add(C) function update() frame=frame+1 o.active=frame~=1 end "
+         "function draw() rect(starts,ticks,1,1,'red') end");
+    player_frame(&player, STEP);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && draw_at(0)->x == 1 && draw_at(0)->y == 1);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && draw_at(0)->x == 1 && draw_at(0)->y == 2);
+
+    load("local o,C=object(),component('C') o:add(C) o:add(C)");
+    CHECK(error_is("main.lua", 1, "component already attached"));
+    expect_script_passes(
+        "local o=object(7,8) for _,v in ipairs{0/0,1/0} do "
+        "local ok,msg=pcall(object,v,0) assert(not ok and msg:find('finite number')) "
+        "ok,msg=pcall(function() o.x=v end) "
+        "assert(not ok and msg:find('finite number') and o.x==7) end");
+    CHECK(player.core.object_count == 1);
+
+    static CwCore c;
+    CwProfile profile = *cw_default_profile();
+    profile.max_objects = 1;
+    cw_reset(&c, &profile, 320, 240);
+    CwId stale[256];
+    bool isolated = true;
+    for (int i = 0; i < 256 && isolated; i++) {
+        CwId id = cw_object_create(&c, i, 0);
+        for (int j = 0; j < i; j++)
+            if (cw_object_read(&c, stale[j]) || cw_object_destroy(&c, stale[j])) isolated = false;
+        stale[i] = id;
+        isolated = isolated && cw_object_get(&c, id) && cw_object_destroy(&c, id);
+        cw_core_flush_destroyed(&c);
+    }
+    CHECK(isolated);
+}
+
+static void test_sprite_failure(void)
+{
+    load("object():add(Sprite,{image='missing.png'})");
+    clear_stub_audio();
+    stub_sprite_fails = true;
+    player_frame(&player, STEP);
+    stub_sprite_fails = false;
+    player_frame(&player, STEP);
+    CHECK(player.paused && stub_showed_error && strstr(player.error.message, "missing.png"));
+    CHECK(stub_audio_pauses == 1 && stub_audio_updates == 0);
+    player_reload(&player);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && !stub_showed_error && !player.error.message[0]);
+    CHECK(player.core.sprite_count == 1 && player.core.draw_count > 0);
+}
+
 static void test_audio_core(void)
 {
     static CwCore c;
@@ -480,6 +574,12 @@ static void test_audio_pause_and_reset(void)
     CHECK(player.paused && strstr(player.error.message, "Cannot play"));
     CHECK(stub_audio_pauses == 1 && stub_showed_error);
 
+    CHECK(player.core.audio_count == 0);
+    player_reload(&player);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && !stub_showed_error && !player.error.message[0]);
+    CHECK(stub_audio_updates == 2 && stub_audio_count == 2);
+
     static Player other;
     player_init(&other, game_dir);
     clear_stub_audio();
@@ -557,6 +657,10 @@ static void test_errors_and_recovery(void)
 
 static void test_infinite_loops(void)
 {
+    load("function update() return string.gsub('x','x',update) end");
+    player_frame(&player, STEP);
+    CHECK(player.paused && stub_showed_error && strstr(player.error.message, "C stack overflow"));
+
     static const char *const loops[] = {
         "while true do end",
         /* Scripts that try to catch the error and carry on. */
@@ -737,22 +841,26 @@ static void test_many_reloads(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        printf("usage: cartwheel_tests <starter folder> <scratch folder>\n");
+    if (argc != 4) {
+        printf("usage: cartwheel_tests <starter folder> <scratch folder> <suite folder>\n");
         return 2;
     }
     setvbuf(stdout, NULL, _IONBF, 0);
     starter_dir = argv[1];
     game_dir = argv[2];
+    suite_dir = argv[3];
     write_file("game.ini", "");
     write_file("main.lua", good_script);
     player_init(&player, game_dir);
 
     static const struct { const char *name; void (*run)(void); } tests[] = {
         {"starter game", test_starter},
+        {"Wii suite", test_wii_suite},
         {"quick script", test_quick_script},
         {"objects", test_objects},
         {"callbacks", test_callbacks},
+        {"object edges", test_object_edges},
+        {"sprite failure", test_sprite_failure},
         {"core", test_core},
         {"audio core", test_audio_core},
         {"audio scripts", test_audio_scripts},
