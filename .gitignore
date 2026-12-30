@@ -4,3 +4,4 @@
 *.dol
 *.wasm
 .env
+*.a
