@@ -9,6 +9,7 @@
 #include "file_watch.h"
 
 #define WATCH_SECONDS 0.1
+#define MUSIC_BUFFER_FRAMES 4096   /* raylib queues two of these per track */
 
 static RenderTexture2D screen;   /* the game's picture at its own resolution */
 
@@ -60,6 +61,170 @@ bool platform_prepare_sprites(const CwCore *core, const char *dir, CwError *erro
             return false;
         }
     }
+    return true;
+}
+
+/* Each voice plays one sound. It holds a raylib "alias", which shares the loaded
+ * samples but has its own position, so a sound can overlap itself. */
+typedef struct Voice {
+    Sound alias;
+    int sound_id;
+    unsigned started;           /* a lower number began playing earlier */
+} Voice;
+
+static Sound sounds[CW_SOUND_CAPACITY];
+static Voice voices[CW_VOICE_CAPACITY];
+static unsigned sounds_started;
+static Music music;             /* only the current track is kept open */
+static int music_id;
+static bool music_playing, music_loops;
+static float music_position;    /* seconds, as of the last update */
+static double music_started;    /* GetTime() when the track was first queued */
+
+static void unload_music(void)
+{
+    if (IsMusicValid(music)) UnloadMusicStream(music);
+    music = (Music){0};
+    music_playing = false;
+}
+
+void platform_audio_reset(void)
+{
+    unload_music();
+    for (int i = 0; i < CW_VOICE_CAPACITY; i++)       /* before what they share */
+        if (IsSoundValid(voices[i].alias)) UnloadSoundAlias(voices[i].alias);
+    for (int i = 0; i < CW_SOUND_CAPACITY; i++)
+        if (IsSoundValid(sounds[i])) UnloadSound(sounds[i]);
+    memset(voices, 0, sizeof voices);
+    memset(sounds, 0, sizeof sounds);
+    sounds_started = 0;
+}
+
+void platform_audio_pause(void)
+{
+    for (int i = 0; i < CW_VOICE_CAPACITY; i++)
+        if (IsSoundValid(voices[i].alias)) PauseSound(voices[i].alias);
+    if (music_playing) PauseMusicStream(music);
+}
+
+/* A free voice, or the one that has been playing longest if all are busy. */
+static Voice *choose_voice(int count)
+{
+    Voice *oldest = &voices[0];
+    for (int i = 0; i < count; i++) {
+        Voice *voice = &voices[i];
+        if (!IsSoundValid(voice->alias) || !IsSoundPlaying(voice->alias)) return voice;
+        if (voice->started < oldest->started) oldest = voice;
+    }
+    return oldest;
+}
+
+static bool play_sound(const CwCore *core, int id, const char *dir, CwError *error)
+{
+    if (!IsSoundValid(sounds[id])) {
+        char path[CW_PATH_MAX * 2];
+        snprintf(path, sizeof path, "%s/%s", dir, core->sounds[id]);
+        sounds[id] = LoadSound(path);
+        if (!IsSoundValid(sounds[id])) {
+            snprintf(error->message, sizeof error->message,
+                     "Cannot play %.380s. Check that the file exists and is a WAV sound.",
+                     core->sounds[id]);
+            return false;
+        }
+    }
+
+    int voice_count = core->profile->max_voices;
+    if (voice_count > CW_VOICE_CAPACITY) voice_count = CW_VOICE_CAPACITY;
+    Voice *voice = choose_voice(voice_count);
+    if (!IsSoundValid(voice->alias) || voice->sound_id != id) {
+        if (IsSoundValid(voice->alias)) UnloadSoundAlias(voice->alias);
+        voice->alias = LoadSoundAlias(sounds[id]);
+        voice->sound_id = id;
+        if (!IsSoundValid(voice->alias)) {
+            snprintf(error->message, sizeof error->message,
+                     "Cannot play %.380s. There was not enough memory for another "
+                     "copy of the sound.", core->sounds[id]);
+            return false;
+        }
+    }
+    voice->started = sounds_started++;
+    PlaySound(voice->alias);
+    return true;
+}
+
+/* Always starts from the beginning, even if this track is already playing. */
+static bool play_music(const CwCore *core, int id, bool loop, const char *dir,
+                       CwError *error)
+{
+    if (IsMusicValid(music) && music_id == id) {
+        StopMusicStream(music);
+    } else {
+        unload_music();
+        char path[CW_PATH_MAX * 2];
+        snprintf(path, sizeof path, "%s/%s", dir, core->music[id]);
+        music = LoadMusicStream(path);
+        music_id = id;
+        /* raylib opens 8-bit WAV music but cannot stream it. */
+        if (!IsMusicValid(music) || music.stream.sampleSize == 8) {
+            unload_music();
+            snprintf(error->message, sizeof error->message,
+                     "Cannot play %.350s. Check that the file exists and is OGG "
+                     "or 16-bit WAV music.", core->music[id]);
+            return false;
+        }
+    }
+    music_loops = loop;
+    music_position = 0;
+    music_playing = true;
+    PlayMusicStream(music);
+    UpdateMusicStream(music);   /* queue the start now, so the clock below is right */
+    music_started = GetTime();
+    return true;
+}
+
+/* raylib's own music.looping = false stops as soon as the last piece is loaded,
+ * before it is heard, which silences short jingles. So every track loops as far
+ * as raylib knows, and play-once tracks are stopped here, on the first update
+ * after their end. The start can be heard again until then, but the end is never
+ * cut off, however slow a frame is. */
+static void update_music(void)
+{
+    if (!music_playing) return;
+    UpdateMusicStream(music);
+    if (music_loops) return;
+
+    /* The position returns to the start when the track ends. */
+    float position = GetMusicTimePlayed(music);
+    bool ended = position < music_position;
+    music_position = position;
+
+    /* A jingle can play right through between two updates, so its position may
+     * not show that. But it was queued whole, so nothing could interrupt it, and
+     * the clock can tell. The extra time is for the audio device to start. */
+    if (music.frameCount <= 2 * MUSIC_BUFFER_FRAMES
+        && GetTime() - music_started >= GetMusicTimeLength(music) + 0.05)
+        ended = true;
+
+    if (ended) {
+        StopMusicStream(music);
+        music_playing = false;
+    }
+}
+
+bool platform_audio_update(const CwCore *core, const char *dir, CwError *error)
+{
+    if (!IsAudioDeviceReady()) return true;    /* no speakers: play silently */
+    for (int i = 0; i < core->audio_count; i++) {
+        const CwAudioCommand *command = &core->audio[i];
+        if (command->kind == CW_AUDIO_PLAY_SOUND) {
+            if (!play_sound(core, command->asset_id, dir, error)) return false;
+        } else if (command->kind == CW_AUDIO_PLAY_MUSIC) {
+            if (!play_music(core, command->asset_id, command->loop, dir, error)) return false;
+        } else {
+            unload_music();
+        }
+    }
+    update_music();
     return true;
 }
 
@@ -226,6 +391,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "cartwheel: could not open a window\n");
         return 1;
     }
+    InitAudioDevice();           /* without one, the game runs silently */
+    SetAudioStreamBufferSizeDefault(MUSIC_BUFFER_FRAMES);   /* so a slow frame does not cut music */
     SetTargetFPS(240);           /* only matters if vsync is unavailable */
 
     static Player player;        /* static because it is large for the stack */
@@ -244,6 +411,7 @@ int main(int argc, char **argv)
     }
 
     player_shutdown(&player);
+    if (IsAudioDeviceReady()) CloseAudioDevice();
     UnloadRenderTexture(screen);
     CloseWindow();
     return 0;

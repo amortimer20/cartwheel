@@ -13,7 +13,10 @@ function Player:update()
 end
 
 function Player:on_collide(other)
-  if other.tag == "coin" then other:destroy() end
+  if other.tag == "coin" then
+    play_sound("assets/coin.wav")
+    other:destroy()
+  end
 end
 
 -- Positions mark the top-left corner. Right and down are positive.

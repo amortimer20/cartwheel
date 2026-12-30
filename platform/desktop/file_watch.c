@@ -35,10 +35,12 @@ static uint64_t visit(const char *dir, const char *name, bool is_dir,
     if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) return 0;
     if (is_dir) return depth < MAX_DEPTH ? scan(path, depth + 1) : 0;
 
+    static const char *const watched[] = {".lua", ".png", ".wav", ".ogg", ".ini"};
     const char *extension = strrchr(name, '.');
-    if (!extension || (strcmp(extension, ".lua") != 0 && strcmp(extension, ".png")
-                       && strcmp(extension, ".ini") != 0))
-        return 0;
+    bool found = false;
+    for (size_t i = 0; extension && i < sizeof watched / sizeof watched[0]; i++)
+        if (strcmp(extension, watched[i]) == 0) found = true;
+    if (!found) return 0;
     uint64_t hash = hash_bytes(14695981039346656037u, path, strlen(path));
     hash = hash_bytes(hash, &modified, sizeof modified);
     return hash_bytes(hash, &size, sizeof size);

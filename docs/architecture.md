@@ -1,6 +1,6 @@
 # Architecture
 
-These are design decisions, not descriptions of working code. The desktop player supports quick scripts, GameObjects, components, colliders and sprites. Audio and the Wii port are still planned.
+These are design decisions, not descriptions of working code. The desktop player supports quick scripts, GameObjects, components, colliders, sprites and basic audio. The Wii port is still planned.
 
 ## Goals
 

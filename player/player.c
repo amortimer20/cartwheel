@@ -13,6 +13,7 @@
 static void pause_on_error(Player *p)
 {
     p->paused = true;
+    platform_audio_pause();
     if (p->error.line > 0)
         fprintf(stderr, "%s:%d: %s\n", p->error.file, p->error.line, p->error.message);
     else
@@ -121,6 +122,7 @@ void player_init(Player *p, const char *game_dir)
 
 void player_reload(Player *p)
 {
+    platform_audio_reset();
     platform_unload_sprites();
     script_close(p->script);
     p->script = NULL;
@@ -187,6 +189,12 @@ void player_frame(Player *p, double elapsed)
         /* Only the newest step can be seen, so catching up draws once. With no
          * new step, the previous draw list is simply presented again. */
         if (ok && steps > 0) ok = draw(p);
+
+        /* Even without a new step, because music needs topping up. */
+        if (ok) {
+            ok = platform_audio_update(&p->core, p->game_dir, &p->error);
+            cw_clear_audio(&p->core);
+        }
         if (!ok) pause_on_error(p);
     }
     platform_present(&p->core, p->paused ? &p->error : NULL);
@@ -194,6 +202,7 @@ void player_frame(Player *p, double elapsed)
 
 void player_shutdown(Player *p)
 {
+    platform_audio_reset();
     platform_unload_sprites();
     script_close(p->script);
     p->script = NULL;

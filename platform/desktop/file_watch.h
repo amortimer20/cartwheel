@@ -5,8 +5,8 @@
 
 #include <stdint.h>
 
-/* A number that changes when any .lua, .png or .ini file under `dir` is saved, added,
- * removed or renamed. Names starting with "." are skipped. */
+/* A number that changes when any .lua, .png, .wav, .ogg or .ini file under `dir` is
+ * saved, added, removed or renamed. Names starting with "." are skipped. */
 uint64_t file_watch_signature(const char *dir);
 
 #endif

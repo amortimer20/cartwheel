@@ -14,6 +14,36 @@ static bool stub_held[CW_BUTTON_COUNT];
 static int stub_polls, stub_presents;
 static bool stub_showed_error;
 
+/* What the player sent to the audio hooks. */
+static CwAudioCommand stub_audio[CW_AUDIO_CAPACITY];
+static char stub_audio_path[CW_PATH_MAX];     /* of the newest sound or music */
+static int stub_audio_count, stub_audio_updates, stub_audio_pauses, stub_audio_resets;
+static bool stub_audio_fails;
+
+static void clear_stub_audio(void)
+{
+    stub_audio_count = stub_audio_updates = stub_audio_pauses = stub_audio_resets = 0;
+    stub_audio_path[0] = '\0';
+}
+
+bool platform_audio_update(const CwCore *core, const char *dir, CwError *error)
+{
+    (void)dir;
+    stub_audio_updates++;
+    for (int i = 0; i < core->audio_count; i++) {
+        const CwAudioCommand *a = &core->audio[i];
+        if (stub_audio_count < CW_AUDIO_CAPACITY) stub_audio[stub_audio_count++] = *a;
+        if (a->kind != CW_AUDIO_STOP_MUSIC)
+            strcpy(stub_audio_path, a->kind == CW_AUDIO_PLAY_SOUND
+                   ? core->sounds[a->asset_id] : core->music[a->asset_id]);
+    }
+    if (stub_audio_fails) snprintf(error->message, sizeof error->message, "Cannot play it");
+    return !stub_audio_fails;
+}
+
+void platform_audio_pause(void) { stub_audio_pauses++; }
+void platform_audio_reset(void) { stub_audio_resets++; }
+
 void platform_unload_sprites(void) {}
 
 bool platform_prepare_sprites(const CwCore *core, const char *dir, CwError *error)
@@ -116,10 +146,14 @@ static void test_starter(void)
     CHECK(!memcmp(&starter.core.draws[0].color, &navy, sizeof navy));
     CHECK(starter.core.draws[1].kind == CW_DRAW_SPRITE);
     CHECK(!strcmp(starter.core.sprites[starter.core.draws[2].sprite_id], "assets/player.png"));
+    clear_stub_audio();
     stub_held[CW_RIGHT] = true;
     for (int i = 0; i < 24; i++) player_frame(&starter, STEP);
     CHECK(starter.core.draw_count == 3 && starter.core.draws[2].x == 200);
+    CHECK(stub_audio_count == 0);
     player_frame(&starter, STEP);
+    CHECK(stub_audio_count == 1 && stub_audio[0].kind == CW_AUDIO_PLAY_SOUND);
+    CHECK(!strcmp(stub_audio_path, "assets/coin.wav"));
     CHECK(!starter.paused && starter.core.draw_count == 2 && starter.core.draws[1].x == 202);
     stub_held[CW_RIGHT] = false;
     player_reload(&starter);
@@ -317,6 +351,139 @@ static void test_callbacks(void)
     load("local C=component('C') function C:update() while true do end end object():add(C)");
     player_frame(&player, STEP);
     CHECK(error_is("main.lua", 1, "too long"));
+}
+
+static void test_audio_core(void)
+{
+    static CwCore c;
+    CwProfile profile = *cw_default_profile();
+    CHECK(profile.max_voices == 16 && profile.max_sounds > 0 && profile.max_music > 0);
+    profile.max_sounds = 2;
+    profile.max_music = 1;
+    cw_reset(&c, &profile, 320, 240);
+
+    CHECK(cw_play_sound(&c, "a.wav") && cw_play_sound(&c, "b.wav") && cw_play_sound(&c, "a.wav"));
+    CHECK(c.sound_count == 2 && c.audio_count == 3);
+    CHECK(c.audio[1].asset_id == 1 && c.audio[2].asset_id == 0);
+    CHECK(!cw_play_sound(&c, "c.wav") && strstr(c.error, "sound files (limit 2)"));
+    CHECK(cw_play_music(&c, "a.ogg", false) && cw_play_music(&c, "a.ogg", true));
+    CHECK(!cw_play_music(&c, "b.wav", true) && strstr(c.error, "music files (limit 1)"));
+    CHECK(cw_stop_music(&c) && c.audio_count == 6 && c.music_count == 1);
+    CHECK(c.audio[3].kind == CW_AUDIO_PLAY_MUSIC && !c.audio[3].loop && c.audio[4].loop);
+    CHECK(c.audio[5].kind == CW_AUDIO_STOP_MUSIC);
+
+    static const char *const bad[] = {
+        "", ".wav", "/a.wav", "../a.wav", "sub/../a.wav", "C:/a.wav", "sub\\a.wav",
+        "sub//a.wav", "a.png", "a.mp3", "a",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(!cw_play_sound(&c, bad[i]) && strstr(c.error, "relative WAV path"));
+        CHECK(!cw_play_music(&c, bad[i], true) && strstr(c.error, "relative OGG or WAV path"));
+    }
+    CHECK(!cw_play_sound(&c, "a.ogg"));           /* effects are WAV only */
+    char longest[CW_PATH_MAX + 1];
+    memset(longest, 'a', sizeof longest);
+    strcpy(longest + CW_PATH_MAX - 4, ".wav");
+    CHECK(!cw_play_sound(&c, longest));
+    CHECK(c.audio_count == 6);
+
+    while (c.audio_count < CW_AUDIO_CAPACITY) cw_stop_music(&c);
+    CHECK(!cw_play_sound(&c, "a.wav") && strstr(c.error, "in one frame"));
+    CHECK(!cw_stop_music(&c) && c.audio_count == CW_AUDIO_CAPACITY);
+
+    /* A call rejected by a full queue must not use up a file slot. */
+    cw_reset(&c, &profile, 320, 240);
+    CHECK(cw_play_sound(&c, "a.wav"));
+    while (c.audio_count < CW_AUDIO_CAPACITY) cw_stop_music(&c);
+    CHECK(!cw_play_sound(&c, "new.wav") && strstr(c.error, "in one frame"));
+    CHECK(!cw_play_music(&c, "new.ogg", true) && strstr(c.error, "in one frame"));
+    CHECK(c.sound_count == 1 && c.music_count == 0 && c.audio_count == CW_AUDIO_CAPACITY);
+    cw_clear_audio(&c);
+    CHECK(cw_play_sound(&c, "b.wav") && cw_play_music(&c, "b.ogg", true));
+    cw_clear_audio(&c);
+    CHECK(c.audio_count == 0 && c.sound_count == 2 && cw_play_sound(&c, "a.wav"));
+    cw_reset(&c, &profile, 320, 240);
+    CHECK(c.audio_count == 0 && c.sound_count == 0 && c.music_count == 0);
+}
+
+static void test_audio_scripts(void)
+{
+    /* Commands from loading, update() and draw() arrive in order, once. */
+    load("play_music('assets/theme.ogg') "
+         "function update() if not n then n=1 play_sound('a.wav') "
+         "play_music('b.wav',false) play_music('b.wav',true) play_music('b.wav',nil) end end "
+         "function draw() if n==1 then n=2 stop_music() end end");
+    clear_stub_audio();
+    player_frame(&player, STEP);
+    CHECK(!player.paused && stub_audio_count == 6 && player.core.audio_count == 0);
+    CHECK(stub_audio[0].kind == CW_AUDIO_PLAY_MUSIC && stub_audio[0].loop);
+    CHECK(stub_audio[1].kind == CW_AUDIO_PLAY_SOUND);
+    CHECK(stub_audio[2].kind == CW_AUDIO_PLAY_MUSIC && !stub_audio[2].loop);
+    CHECK(stub_audio[3].loop && stub_audio[4].loop && !strcmp(stub_audio_path, "b.wav"));
+    CHECK(stub_audio[5].kind == CW_AUDIO_STOP_MUSIC);
+    player_frame(&player, STEP);
+    player_frame(&player, 0);                     /* no step, but music still streams */
+    CHECK(stub_audio_count == 6 && stub_audio_updates == 3 && stub_audio_pauses == 0);
+
+    static const struct { const char *call, *message; } bad[] = {
+        {"play_sound()", "play_sound() expected a file name in quotes"},
+        {"play_sound(5)", "but got number"},
+        {"play_sound({})", "but got table"},
+        {"play_sound('a\\0.wav')", "zero byte"},
+        {"play_sound('coin.mp3')", "expected a relative WAV path like assets/coin.wav, but got \"coin.mp3\""},
+        {"play_sound('../coin.wav')", "relative WAV path"},
+        {"play_music()", "play_music() expected a file name in quotes"},
+        {"play_music('/theme.ogg')", "relative OGG or WAV path"},
+        {"play_music('a.ogg', 1)", "expected true or false for loop, but got number"},
+        {"play_music('a.ogg', 'yes')", "but got string"},
+        {"for i=1,65 do play_sound(i..'.wav') end", "sound files (limit 64)"},
+        {"for i=1,17 do play_music(i..'.ogg') end", "music files (limit 16)"},
+        {"while true do stop_music() end", "in one frame"},
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char script[256];
+        snprintf(script, sizeof script, "function update()\n%s\nend", bad[i].call);
+        load(script);
+        clear_stub_audio();
+        player_frame(&player, STEP);
+        CHECK(error_is("main.lua", 2, bad[i].message));
+        CHECK(stub_audio_pauses == 1 && stub_audio_updates == 0);
+    }
+}
+
+static void test_audio_pause_and_reset(void)
+{
+    /* An error pauses once, and nothing queued before it is played. */
+    load("function update() play_sound('a.wav') error('oops') end");
+    clear_stub_audio();
+    player_frame(&player, STEP);
+    player_frame(&player, STEP);
+    CHECK(error_is("main.lua", 1, "oops"));
+    CHECK(stub_audio_pauses == 1 && stub_audio_updates == 0 && stub_audio_resets == 0);
+
+    load(good_script);
+    CHECK(stub_audio_resets == 1 && stub_audio_pauses == 1);
+    CHECK(player.core.audio_count == 0 && player.core.sound_count == 0);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && stub_audio_updates == 1 && stub_audio_count == 0);
+
+    clear_stub_audio();                           /* failing to load pauses, too */
+    load("play_music('a.ogg') error('oops')");
+    CHECK(player.paused && stub_audio_resets == 1 && stub_audio_pauses == 1);
+
+    load("play_sound('missing.wav') function update() end");
+    clear_stub_audio();
+    stub_audio_fails = true;
+    player_frame(&player, STEP);
+    stub_audio_fails = false;
+    CHECK(player.paused && strstr(player.error.message, "Cannot play"));
+    CHECK(stub_audio_pauses == 1 && stub_showed_error);
+
+    static Player other;
+    player_init(&other, game_dir);
+    clear_stub_audio();
+    player_shutdown(&other);
+    CHECK(stub_audio_resets == 1);
 }
 
 static void test_timing(void)
@@ -545,6 +712,16 @@ static void test_file_watch(void)
     after = file_watch_signature(game_dir);
     write_file("sub/art.png", "ab");
     CHECK(file_watch_signature(game_dir) != after);
+    static const char *const audio[] = {"sub/sound.wav", "sub/song.ogg"};
+    for (size_t i = 0; i < sizeof audio / sizeof audio[0]; i++) {
+        write_file(audio[i], "a");
+        after = file_watch_signature(game_dir);
+        write_file(audio[i], "ab");
+        CHECK(file_watch_signature(game_dir) != after);
+    }
+    after = file_watch_signature(game_dir);
+    write_file("sub/notes.txt", "ignored");
+    CHECK(file_watch_signature(game_dir) == after);
 }
 
 static void test_many_reloads(void)
@@ -576,6 +753,9 @@ int main(int argc, char **argv)
         {"objects", test_objects},
         {"callbacks", test_callbacks},
         {"core", test_core},
+        {"audio core", test_audio_core},
+        {"audio scripts", test_audio_scripts},
+        {"audio pause and reset", test_audio_pause_and_reset},
         {"fixed-step timing", test_timing},
         {"errors and recovery", test_errors_and_recovery},
         {"infinite loops", test_infinite_loops},

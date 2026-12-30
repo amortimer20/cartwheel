@@ -2,7 +2,7 @@
  *
  * The core is plain C11 and knows nothing about windows, consoles or scripting
  * languages. It never calls scripts: script adapters call it, and platforms
- * read its draw list. */
+ * read its draw list and audio queue. */
 #ifndef CARTWHEEL_H
 #define CARTWHEEL_H
 
@@ -12,6 +12,10 @@
 
 #define CW_OBJECT_CAPACITY 512
 #define CW_SPRITE_CAPACITY 128
+#define CW_SOUND_CAPACITY 64
+#define CW_MUSIC_CAPACITY 16
+#define CW_VOICE_CAPACITY 16
+#define CW_AUDIO_CAPACITY 256
 #define CW_PATH_MAX 512
 #define CW_DRAW_CAPACITY 2048
 
@@ -35,6 +39,8 @@ typedef struct CwProfile {
     int max_draw_commands;      /* per frame, at most CW_DRAW_CAPACITY */
     int max_objects, max_sprites, max_texture_size;
     size_t max_texture_bytes;
+    int max_sounds, max_music;  /* distinct files per load */
+    int max_voices;             /* sound effects heard at once, music not included */
 } CwProfile;
 
 const CwProfile *cw_default_profile(void);           /* the Wii */
@@ -59,6 +65,18 @@ typedef struct CwDrawCommand {
     int x, y, w, h;             /* top-left, in virtual pixels */
     int sprite_id;
 } CwDrawCommand;
+
+/* ---- Audio ---- */
+
+typedef enum CwAudioKind {
+    CW_AUDIO_PLAY_SOUND, CW_AUDIO_PLAY_MUSIC, CW_AUDIO_STOP_MUSIC
+} CwAudioKind;
+
+typedef struct CwAudioCommand {
+    CwAudioKind kind;
+    int asset_id;               /* index into core->sounds or core->music */
+    bool loop;                  /* music only */
+} CwAudioCommand;
 
 /* ---- Engine state ---- */
 
@@ -86,6 +104,12 @@ typedef struct CwCore {
     int order[CW_OBJECT_CAPACITY], object_count; /* slots in creation order */
     char sprites[CW_SPRITE_CAPACITY][CW_PATH_MAX];
     int sprite_count;
+    char sounds[CW_SOUND_CAPACITY][CW_PATH_MAX];
+    char music[CW_MUSIC_CAPACITY][CW_PATH_MAX];
+    int sound_count, music_count;
+    /* Waiting for the platform, in call order. */
+    CwAudioCommand audio[CW_AUDIO_CAPACITY];
+    int audio_count;
     /* One bit per pair, valid until the end of the step. */
     uint8_t overlaps[CW_OBJECT_CAPACITY][CW_OBJECT_CAPACITY / 8];
     int event_a, event_b, event_limit;
@@ -100,6 +124,7 @@ void cw_reset(CwCore *core, const CwProfile *profile, int width, int height);
 void cw_begin_step(CwCore *core, const bool held[CW_BUTTON_COUNT]);
 void cw_begin_draw(CwCore *core);
 void cw_end_draw(CwCore *core);
+void cw_clear_audio(CwCore *core);   /* the platform has handled the queue */
 
 /* Calls exposed to scripts. On failure these return false and leave a
  * developer-friendly explanation in core->error. */
@@ -110,6 +135,12 @@ bool cw_draw_background(CwCore *core);
 bool cw_clear(CwCore *core, const char *color);
 bool cw_rect(CwCore *core, double x, double y, double w, double h,
              const char *color);
+
+/* These only queue a command, so they work anywhere in a script. Paths are
+ * relative to the game folder: WAV for sounds, OGG or WAV for music. */
+bool cw_play_sound(CwCore *core, const char *path);
+bool cw_play_music(CwCore *core, const char *path, bool loop);
+bool cw_stop_music(CwCore *core);
 
 /* IDs expire on destruction. Slots remain reserved until flush. */
 CwId cw_object_create(CwCore *core, double x, double y);

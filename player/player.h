@@ -1,6 +1,6 @@
 /* The frame sequence shared by every platform: fixed 60 Hz steps, pausing on
  * script errors, and hot reload. The platform owns the loop and calls in here;
- * the player calls back through platform.h for input and presenting. */
+ * the player calls back through platform.h for input, audio and presenting. */
 #ifndef CARTWHEEL_PLAYER_H
 #define CARTWHEEL_PLAYER_H
 

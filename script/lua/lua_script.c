@@ -366,6 +366,42 @@ static int l_button(lua_State *L)
     return 1;
 }
 
+/* Check a file name argument here, so mistakes get a friendlier message than
+ * Lua's "bad argument #1 to '?'". */
+static const char *audio_path(lua_State *L, const char *function, const char *example)
+{
+    if (lua_type(L, 1) != LUA_TSTRING)
+        luaL_error(L, "%s() expected a file name in quotes, like %s(\"%s\"), but got %s",
+                   function, function, example, luaL_typename(L, 1));
+    size_t length;
+    const char *path = lua_tolstring(L, 1, &length);
+    if (strlen(path) != length)
+        luaL_error(L, "%s() was given a file name containing a zero byte", function);
+    return path;
+}
+
+static int l_play_sound(lua_State *L)
+{
+    const char *path = audio_path(L, "play_sound", "assets/coin.wav");
+    return check_core(L, cw_play_sound(get_script(L)->core, path));
+}
+
+/* play_music(name, loop): leaving out `loop` means true. */
+static int l_play_music(lua_State *L)
+{
+    const char *path = audio_path(L, "play_music", "assets/theme.ogg");
+    if (!lua_isnoneornil(L, 2) && !lua_isboolean(L, 2))
+        return luaL_error(L, "play_music() expected true or false for loop, but got %s",
+                          luaL_typename(L, 2));
+    bool loop = lua_isnoneornil(L, 2) || lua_toboolean(L, 2);
+    return check_core(L, cw_play_music(get_script(L)->core, path, loop));
+}
+
+static int l_stop_music(lua_State *L)
+{
+    return check_core(L, cw_stop_music(get_script(L)->core));
+}
+
 static double finite_number(lua_State *L, int index)
 {
     double value = luaL_checknumber(L, index);
@@ -537,6 +573,9 @@ static int setup(lua_State *L)
     lua_register(L, "clear", l_clear);
     lua_register(L, "rect", l_rect);
     lua_register(L, "button", l_button);
+    lua_register(L, "play_sound", l_play_sound);
+    lua_register(L, "play_music", l_play_music);
+    lua_register(L, "stop_music", l_stop_music);
 
     static const char source[] = {
 #include "object.inc"

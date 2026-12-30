@@ -4,7 +4,7 @@ A hobby 2D game engine strictly for retro consoles, designed to be fun to hand-c
 
 Write a game as a script, iterate quickly in the desktop development player, then run it on a real console. The Nintendo Wii comes first. More consoles and scripting languages (Ruby, Python) come later, and the SNES is the dream.
 
-**Status:** early. The desktop player runs Lua scripts with GameObjects, components, PNG sprites and rectangular colliders. Audio and the Wii port are still ahead.
+**Status:** early. The desktop player runs Lua scripts with GameObjects, components, PNG sprites, rectangular colliders and basic audio. The Wii port is still ahead.
 
 ## What a game might look like
 
@@ -52,6 +52,19 @@ The colon in `Player:update()` gives the function a `self` parameter, like `this
 - `background("navy")` sets a persistent color behind sprites. Sprites draw by ascending `layer`, then creation order. Set `p:get(Sprite).visible = false` to hide one. Global `draw()` runs last, so `clear()` there covers sprites.
 - The Wii profile allows 512 objects and 128 distinct PNG paths per load, each up to 1024×1024 pixels.
 
+Audio works from anywhere in a script:
+
+```lua
+play_sound("assets/coin.wav")            -- WAV
+play_music("assets/theme.ogg")           -- OGG or 16-bit WAV, loops
+play_music("assets/victory.ogg", false)  -- plays once
+stop_music()
+```
+
+- One music track plays at a time. `play_music` always starts from the beginning, so call it once rather than in every `update()`.
+- The Wii profile plays up to 16 sounds at once, and a new one replaces the oldest. It allows 64 sound files and 16 music files per load.
+- Audio pauses on a script error and stops on reload.
+
 ## Build and run
 
 On Windows you need Visual Studio (C++ workload), CMake, Ninja and Git. In an "x64 Native Tools Command Prompt":
@@ -71,13 +84,13 @@ The first configure downloads raylib. Add `-DCARTWHEEL_DESKTOP=OFF` to build onl
 | `a`, `b`, `start` | Z, X, Enter |
 | (reload the game) | F5 or R |
 
-Saving any `.lua`, `.png` or `.ini` file in the game folder also restarts the game.
+Saving any `.lua`, `.png`, `.wav`, `.ogg` or `.ini` file in the game folder also restarts the game.
 
 ## Roadmap
 
 - [x] Desktop dev player: run a Lua 5.4 script, reload on save, show errors on screen
 - [x] GameObjects, Components, colliders and sprites
-- [ ] Basic audio
+- [x] Basic audio
 - [ ] Run the same game in Dolphin, then on a real Wii
 - [ ] Finish one small game on desktop and Wii
 - [ ] Add a second scripting language (Ruby or Python)

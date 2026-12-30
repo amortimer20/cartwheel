@@ -16,6 +16,8 @@ static const CwProfile profiles[] = {
         .max_objects = CW_OBJECT_CAPACITY, .max_sprites = CW_SPRITE_CAPACITY,
         .max_texture_size = 1024, .max_texture_bytes = 16 * 1024 * 1024,
         .max_draw_commands = CW_DRAW_CAPACITY,
+        .max_sounds = CW_SOUND_CAPACITY, .max_music = CW_MUSIC_CAPACITY,
+        .max_voices = CW_VOICE_CAPACITY,
     },
 };
 
@@ -238,23 +240,111 @@ void cw_core_flush_destroyed(CwCore *c)
     c->event_limit = 0;
 }
 
-int cw_sprite_register(CwCore *c, const char *path)
+/* ---- Asset paths ---- */
+
+/* Assets stay inside the game folder. `extension` is four characters long. */
+static bool is_asset_path(const char *path, const char *extension)
 {
     size_t n = strlen(path);
-    if (n < 5 || n >= CW_PATH_MAX || strcmp(path + n - 4, ".png") ||
-        path[0] == '/' || strpbrk(path, ":\\") || strstr(path, "..") || strstr(path, "//")) {
+    return n >= 5 && n < CW_PATH_MAX && !strcmp(path + n - 4, extension)
+        && path[0] != '/' && !strpbrk(path, ":\\") && !strstr(path, "..")
+        && !strstr(path, "//");
+}
+
+/* The index of `path`, added if it is new, or -1 if there is no room. */
+static int register_path(char paths[][CW_PATH_MAX], int *count, int limit,
+                         const char *path)
+{
+    for (int i = 0; i < *count; i++)
+        if (!strcmp(path, paths[i])) return i;
+    if (*count >= limit) return -1;
+    strcpy(paths[*count], path);
+    return (*count)++;
+}
+
+static int smaller(int a, int b) { return a < b ? a : b; }
+
+int cw_sprite_register(CwCore *c, const char *path)
+{
+    if (!is_asset_path(path, ".png")) {
         snprintf(c->error, sizeof c->error, "Sprite.image expected a relative PNG path like assets/player.png");
         return -1;
     }
-    for (int i = 0; i < c->sprite_count; i++)
-        if (!strcmp(path, c->sprites[i])) return i;
-    if (c->sprite_count >= c->profile->max_sprites || c->sprite_count >= CW_SPRITE_CAPACITY) {
-        snprintf(c->error, sizeof c->error, "too many sprites (limit %d)", c->profile->max_sprites);
-        return -1;
-    }
-    strcpy(c->sprites[c->sprite_count], path);
-    return c->sprite_count++;
+    int limit = smaller(c->profile->max_sprites, CW_SPRITE_CAPACITY);
+    int id = register_path(c->sprites, &c->sprite_count, limit, path);
+    if (id < 0) snprintf(c->error, sizeof c->error, "too many sprites (limit %d)", limit);
+    return id;
 }
+
+/* ---- Audio ---- */
+
+/* Checked before registering a path, so a rejected call uses up no file slot. */
+static bool audio_has_room(CwCore *c)
+{
+    if (c->audio_count < CW_AUDIO_CAPACITY) return true;
+    snprintf(c->error, sizeof c->error,
+             "too many sound and music calls in one frame (the limit is %d)",
+             CW_AUDIO_CAPACITY);
+    return false;
+}
+
+/* Only call this after audio_has_room(). */
+static void push_audio(CwCore *c, CwAudioCommand command)
+{
+    c->audio[c->audio_count++] = command;
+}
+
+bool cw_play_sound(CwCore *c, const char *path)
+{
+    if (!is_asset_path(path, ".wav")) {
+        snprintf(c->error, sizeof c->error,
+                 "play_sound() expected a relative WAV path like assets/coin.wav, "
+                 "but got \"%.64s\"", path);
+        return false;
+    }
+    if (!audio_has_room(c)) return false;
+    int limit = smaller(c->profile->max_sounds, CW_SOUND_CAPACITY);
+    int id = register_path(c->sounds, &c->sound_count, limit, path);
+    if (id < 0) {
+        snprintf(c->error, sizeof c->error,
+                 "too many different sound files (limit %d)", limit);
+        return false;
+    }
+    push_audio(c, (CwAudioCommand){.kind = CW_AUDIO_PLAY_SOUND, .asset_id = id});
+    return true;
+}
+
+bool cw_play_music(CwCore *c, const char *path, bool loop)
+{
+    if (!is_asset_path(path, ".ogg") && !is_asset_path(path, ".wav")) {
+        snprintf(c->error, sizeof c->error,
+                 "play_music() expected a relative OGG or WAV path like "
+                 "assets/theme.ogg, but got \"%.64s\"", path);
+        return false;
+    }
+    if (!audio_has_room(c)) return false;
+    int limit = smaller(c->profile->max_music, CW_MUSIC_CAPACITY);
+    int id = register_path(c->music, &c->music_count, limit, path);
+    if (id < 0) {
+        snprintf(c->error, sizeof c->error,
+                 "too many different music files (limit %d)", limit);
+        return false;
+    }
+    push_audio(c, (CwAudioCommand){.kind = CW_AUDIO_PLAY_MUSIC,
+                                   .asset_id = id, .loop = loop});
+    return true;
+}
+
+bool cw_stop_music(CwCore *c)
+{
+    if (!audio_has_room(c)) return false;
+    push_audio(c, (CwAudioCommand){.kind = CW_AUDIO_STOP_MUSIC});
+    return true;
+}
+
+void cw_clear_audio(CwCore *c) { c->audio_count = 0; }
+
+/* ---- Collisions and drawing objects ---- */
 
 static CwObject *ordered(CwCore *c, int index)
 {

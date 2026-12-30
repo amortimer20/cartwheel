@@ -15,6 +15,18 @@ void platform_poll_input(bool held[CW_BUTTON_COUNT]);
 bool platform_prepare_sprites(const CwCore *core, const char *dir, CwError *error);
 void platform_unload_sprites(void);
 
+/* Called once per unpaused frame: carry out core->audio in order, loading files
+ * from `dir` as needed, and keep music streaming. At most profile->max_voices
+ * sounds play at once. A missing or unusable file fails with an explanation. */
+bool platform_audio_update(const CwCore *core, const char *dir, CwError *error);
+
+/* Silence everything because the game stopped on an error. Only a reload
+ * leaves that state, so there is no resume. */
+void platform_audio_pause(void);
+
+/* Stop all audio and unload its files, for reload and shutdown. */
+void platform_audio_reset(void);
+
 /* Show core->draws on a black core->width by core->height screen. If `error` is
  * not NULL, the game is paused on it, so show it over the picture. */
 void platform_present(const CwCore *core, const CwError *error);
