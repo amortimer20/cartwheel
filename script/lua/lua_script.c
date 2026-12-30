@@ -1,0 +1,470 @@
+/* Plain Lua 5.4 implementation of script.h.
+ *
+ * Lua reports errors with longjmp, so anything that can fail must run under
+ * run_protected(). Outside it, Lua would abort the whole program. */
+#include "../script.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lauxlib.h"
+#include "lua.h"
+#include "lualib.h"
+
+#define ENTRY_FILE "main.lua"
+#define HOOK_INTERVAL 1000           /* instructions between stuck-script checks */
+#define MODULES "cartwheel.modules"  /* registry table: results of require() */
+
+struct Script {
+    lua_State *L;                    /* the main Lua thread */
+    CwCore *core;
+    char game_dir[CW_PATH_MAX];
+    size_t memory_used;
+    int instructions_left;
+    bool stopped;                    /* ran too long; this VM may not continue */
+    CwError error;                   /* filled by on_error() or charge() */
+};
+
+/* Lua copies this per-thread slot into new coroutines, so it always works. */
+static Script *get_script(lua_State *L)
+{
+    return *(Script **)lua_getextraspace(L);
+}
+
+/* ---- Memory cap ---- */
+
+static void *limited_alloc(void *user, void *ptr, size_t old_size, size_t new_size)
+{
+    Script *s = user;
+    if (!ptr) old_size = 0;          /* Lua passes a type tag here, not a size */
+
+    if (new_size == 0) {
+        free(ptr);
+        s->memory_used -= old_size;
+        return NULL;
+    }
+    if (new_size > old_size
+        && new_size - old_size > s->core->profile->script_memory - s->memory_used)
+        return NULL;                 /* Lua collects garbage, retries, then errors */
+
+    void *result = realloc(ptr, new_size);
+    if (result) s->memory_used = s->memory_used - old_size + new_size;
+    return result;
+}
+
+/* ---- Errors ---- */
+
+/* Split Lua's "main.lua:12: message" into its parts. */
+static bool split_location(const char *text, CwError *error)
+{
+    const char *extension = strstr(text, ".lua:");
+    if (!extension) return false;
+    size_t length = (size_t)(extension - text) + 4;
+    if (length >= sizeof error->file || strcspn(text, " \t\r\n") < length)
+        return false;
+
+    char *end;
+    long line = strtol(text + length + 1, &end, 10);
+    if (line <= 0 || strncmp(end, ": ", 2) != 0) return false;
+
+    memcpy(error->file, text, length);
+    error->file[length] = '\0';
+    error->line = (int)line;
+    snprintf(error->message, sizeof error->message, "%s", end + 2);
+    return true;
+}
+
+/* Point the error at the innermost Lua function that is running. */
+static void locate_error(lua_State *L, CwError *error)
+{
+    lua_Debug info;
+    for (int level = 0; lua_getstack(L, level, &info); level++) {
+        lua_getinfo(L, "Sl", &info);
+        if (info.currentline > 0) {
+            snprintf(error->file, sizeof error->file, "%s", info.short_src);
+            error->line = info.currentline;
+            return;
+        }
+    }
+}
+
+/* Message handler: runs at the point of failure, before the stack unwinds. */
+static int on_error(lua_State *L)
+{
+    Script *s = get_script(L);
+    if (s->stopped) return 1;        /* charge() already recorded it */
+
+    CwError *error = &s->error;
+    memset(error, 0, sizeof *error);
+
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        snprintf(error->message, sizeof error->message,
+                 "error() was given a %s instead of a message", luaL_typename(L, 1));
+    } else if (split_location(lua_tostring(L, 1), error)) {
+        return 1;
+    } else {
+        snprintf(error->message, sizeof error->message, "%s", lua_tostring(L, 1));
+    }
+
+    locate_error(L, error);          /* the message did not say where */
+    return 1;
+}
+
+static void on_count(lua_State *L, lua_Debug *info);
+
+/* Take HOOK_INTERVAL instructions from this call's budget, and stop the script
+ * with an error once the budget runs out. */
+static void charge(lua_State *L)
+{
+    Script *s = get_script(L);
+    s->instructions_left -= HOOK_INTERVAL;
+    if (!s->stopped && s->instructions_left > 0) return;
+
+    if (!s->stopped) {
+        s->stopped = true;
+        memset(&s->error, 0, sizeof s->error);
+        locate_error(L, &s->error);
+        snprintf(s->error.message, sizeof s->error.message,
+                 "the script ran for too long without finishing. "
+                 "Is there a loop that never ends?");
+    }
+    /* Fail on every instruction from now on, so a script that catches this
+     * error with pcall() cannot carry on looping. */
+    lua_sethook(L, on_count, LUA_MASKCOUNT, 1);
+    lua_sethook(s->L, on_count, LUA_MASKCOUNT, 1);
+    luaL_error(L, "script stopped");
+}
+
+/* Lua calls this every HOOK_INTERVAL instructions, counted per coroutine. */
+static void on_count(lua_State *L, lua_Debug *info)
+{
+    (void)info;
+    charge(L);
+}
+
+/* Run a C function that may raise Lua errors. */
+static bool run_protected(Script *s, lua_CFunction function, CwError *error)
+{
+    lua_State *L = s->L;
+    int status = LUA_OK;
+
+    if (!s->stopped) {
+        s->instructions_left = s->core->profile->script_instructions;
+        lua_settop(L, 0);
+        lua_pushcfunction(L, on_error);
+        lua_pushcfunction(L, function);
+        status = lua_pcall(L, 0, 0, 1);
+        /* A stopped script can still "succeed" by returning from pcall(). */
+        if (status == LUA_OK && !s->stopped) return true;
+    }
+
+    if (status == LUA_ERRMEM && !s->stopped) {   /* on_error() is skipped */
+        memset(&s->error, 0, sizeof s->error);
+        snprintf(s->error.message, sizeof s->error.message,
+                 "the script used more than its %d KB of memory. Is a table "
+                 "growing forever, or a function calling itself forever?",
+                 (int)(s->core->profile->script_memory / 1024));
+    } else if (status == LUA_ERRERR && !s->stopped) {
+        memset(&s->error, 0, sizeof s->error);
+        snprintf(s->error.message, sizeof s->error.message,
+                 "the script failed, and so did reporting the failure");
+    }
+    *error = s->error;
+    return false;
+}
+
+/* ---- Loading game files ---- */
+
+typedef struct Reader {
+    FILE *file;
+    bool started;
+    char buffer[1024];
+} Reader;
+
+static const char *read_chunk(lua_State *L, void *user, size_t *size)
+{
+    (void)L;
+    Reader *reader = user;
+    const char *data = reader->buffer;
+    *size = fread(reader->buffer, 1, sizeof reader->buffer, reader->file);
+    if (!reader->started) {
+        reader->started = true;
+        /* Some Windows editors save an invisible UTF-8 marker at the start. */
+        if (*size >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0) {
+            data += 3;
+            *size -= 3;
+        }
+    }
+    return data;
+}
+
+/* Push the compiled file as a function, or raise an error. `path` is relative
+ * to the game folder. */
+static void load_game_file(lua_State *L, const char *path)
+{
+    const char *full_path =
+        lua_pushfstring(L, "%s/%s", get_script(L)->game_dir, path);
+    const char *chunk_name = lua_pushfstring(L, "@%s", path);
+
+    Reader reader = {.file = fopen(full_path, "rb")};
+    if (!reader.file) luaL_error(L, "could not open %s", full_path);
+
+    /* lua_load() returns errors rather than raising them, so the file is
+     * always closed. "t" accepts source text and refuses bytecode. */
+    int status = lua_load(L, read_chunk, &reader, chunk_name, "t");
+    bool read_failed = ferror(reader.file) != 0;
+    fclose(reader.file);
+
+    if (status != LUA_OK) lua_error(L);
+    if (read_failed) luaL_error(L, "could not read %s", full_path);
+}
+
+/* "enemies.slime" is fine. Slashes, "..", and drive letters are not. */
+static bool is_module_name(const char *name, size_t length)
+{
+    bool after_dot = true;
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c == '.') {
+            if (after_dot) return false;
+            after_dot = true;
+        } else if (isalnum(c) || c == '_' || c == '-') {
+            after_dot = false;
+        } else {
+            return false;
+        }
+    }
+    return !after_dot;
+}
+
+/* require("enemies.slime") runs enemies/slime.lua from the game folder once,
+ * and returns the same result every time after that. */
+static int l_require(lua_State *L)
+{
+    static char loading;             /* its address marks a module mid-load */
+    size_t length;
+    const char *name = luaL_checklstring(L, 1, &length);
+    if (!is_module_name(name, length))
+        return luaL_error(L, "bad module name '%s'. Use names like \"enemy\" or "
+                             "\"enemies.slime\" for files in the game folder", name);
+    lua_settop(L, 1);
+    lua_getfield(L, LUA_REGISTRYINDEX, MODULES);                  /* index 2 */
+
+    lua_getfield(L, 2, name);
+    if (lua_touserdata(L, -1) == &loading)
+        return luaL_error(L, "module '%s' requires itself, directly or through "
+                             "another module", name);
+    if (!lua_isnil(L, -1)) return 1;
+
+    luaL_gsub(L, name, ".", "/");
+    lua_pushfstring(L, "%s.lua", lua_tostring(L, -1));
+    load_game_file(L, lua_tostring(L, -1));
+
+    lua_pushlightuserdata(L, &loading);
+    lua_setfield(L, 2, name);
+    if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
+        lua_pushnil(L);              /* allow another try */
+        lua_setfield(L, 2, name);
+        return lua_error(L);
+    }
+    if (lua_isnil(L, -1)) lua_pushboolean(L, 1);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, 2, name);
+    return 1;
+}
+
+/* ---- Sandbox replacements for standard functions ---- */
+
+/* load(), but source text only. Upvalue 1 is the original. */
+static int l_load(lua_State *L)
+{
+    if (lua_gettop(L) < 3) lua_settop(L, 3);
+    lua_pushliteral(L, "t");
+    lua_replace(L, 3);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
+/* setmetatable(), but without __gc. Lua turns hooks off while it runs those
+ * finalizers, so an infinite loop in one could never be stopped. */
+static int l_setmetatable(lua_State *L)
+{
+    if (lua_istable(L, 2)) {
+        lua_pushliteral(L, "__gc");
+        if (lua_rawget(L, 2) != LUA_TNIL)
+            return luaL_error(L, "__gc is not supported in Cartwheel scripts");
+        lua_pop(L, 1);
+    }
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, 1);
+    return 1;
+}
+
+/* coroutine.create() and coroutine.wrap(). Upvalue 1 is the original. Lua counts
+ * instructions separately for each coroutine, so one that ends before its first
+ * on_count() would be free. Paying for that first interval up front stops a loop
+ * from dodging the limit by starting endless short coroutines. */
+static int l_new_coroutine(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    charge(L);
+    lua_settop(L, 1);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, 1, 1);
+    return 1;
+}
+
+static void wrap_global(lua_State *L, const char *name, lua_CFunction wrapper)
+{
+    lua_getglobal(L, name);
+    lua_pushcclosure(L, wrapper, 1);
+    lua_setglobal(L, name);
+}
+
+/* ---- Engine functions for scripts ---- */
+
+static int check_core(lua_State *L, bool ok)
+{
+    return ok ? 0 : luaL_error(L, "%s", get_script(L)->core->error);
+}
+
+static int l_clear(lua_State *L)
+{
+    const char *color = luaL_checkstring(L, 1);
+    return check_core(L, cw_clear(get_script(L)->core, color));
+}
+
+static int l_rect(lua_State *L)
+{
+    double x = luaL_checknumber(L, 1), y = luaL_checknumber(L, 2);
+    double w = luaL_checknumber(L, 3), h = luaL_checknumber(L, 4);
+    const char *color = luaL_checkstring(L, 5);
+    return check_core(L, cw_rect(get_script(L)->core, x, y, w, h, color));
+}
+
+static int l_button(lua_State *L)
+{
+    bool held = false;
+    const char *name = luaL_checkstring(L, 1);
+    check_core(L, cw_button(get_script(L)->core, name, &held));
+    lua_pushboolean(L, held);
+    return 1;
+}
+
+/* ---- Steps run under run_protected() ---- */
+
+static int setup(lua_State *L)
+{
+    static const luaL_Reg libraries[] = {
+        {LUA_GNAME, luaopen_base},
+        {LUA_MATHLIBNAME, luaopen_math},
+        {LUA_STRLIBNAME, luaopen_string},
+        {LUA_TABLIBNAME, luaopen_table},
+        {LUA_COLIBNAME, luaopen_coroutine},
+    };
+    for (size_t i = 0; i < sizeof libraries / sizeof libraries[0]; i++) {
+        luaL_requiref(L, libraries[i].name, libraries[i].func, 1);
+        lua_pop(L, 1);
+    }
+
+    /* dofile/loadfile reach outside the game folder and warn() prints nothing.
+     * xpcall is left out because its handler would run inside on_count(),
+     * where hooks are off, so a loop there could never be stopped. */
+    static const char *const removed[] = {"dofile", "loadfile", "warn", "xpcall"};
+    for (size_t i = 0; i < sizeof removed / sizeof removed[0]; i++) {
+        lua_pushnil(L);
+        lua_setglobal(L, removed[i]);
+    }
+    lua_getglobal(L, LUA_STRLIBNAME);
+    lua_pushnil(L);
+    lua_setfield(L, -2, "dump");     /* makes bytecode, which we never load */
+
+    wrap_global(L, "load", l_load);
+    wrap_global(L, "setmetatable", l_setmetatable);
+
+    lua_getglobal(L, LUA_COLIBNAME);
+    static const char *const creators[] = {"create", "wrap"};
+    for (size_t i = 0; i < sizeof creators / sizeof creators[0]; i++) {
+        lua_getfield(L, -1, creators[i]);
+        lua_pushcclosure(L, l_new_coroutine, 1);
+        lua_setfield(L, -2, creators[i]);
+    }
+
+    lua_newtable(L);
+    lua_setfield(L, LUA_REGISTRYINDEX, MODULES);
+
+    lua_register(L, "require", l_require);
+    lua_register(L, "clear", l_clear);
+    lua_register(L, "rect", l_rect);
+    lua_register(L, "button", l_button);
+    return 0;
+}
+
+static int run_entry(lua_State *L)
+{
+    load_game_file(L, ENTRY_FILE);
+    lua_call(L, 0, 0);
+    if (lua_getglobal(L, "update") == LUA_TNIL
+        && lua_getglobal(L, "draw") == LUA_TNIL)
+        return luaL_error(L, ENTRY_FILE " needs an update() or draw() function");
+    return 0;
+}
+
+static int call_if_defined(lua_State *L, const char *name)
+{
+    if (lua_getglobal(L, name) != LUA_TNIL) lua_call(L, 0, 0);
+    return 0;
+}
+
+static int run_update(lua_State *L) { return call_if_defined(L, "update"); }
+static int run_draw(lua_State *L) { return call_if_defined(L, "draw"); }
+
+/* ---- script.h ---- */
+
+Script *script_open(CwCore *core, const char *game_dir, CwError *error)
+{
+    memset(error, 0, sizeof *error);
+    Script *s = calloc(1, sizeof *s);
+    if (s) {
+        s->core = core;
+        snprintf(s->game_dir, sizeof s->game_dir, "%s", game_dir);
+        s->L = lua_newstate(limited_alloc, s);
+    }
+    if (!s || !s->L) {
+        snprintf(error->message, sizeof error->message,
+                 "not enough memory to start Lua");
+        free(s);
+        return NULL;
+    }
+    *(Script **)lua_getextraspace(s->L) = s;
+    lua_sethook(s->L, on_count, LUA_MASKCOUNT, HOOK_INTERVAL);
+
+    if (!run_protected(s, setup, error) || !run_protected(s, run_entry, error)) {
+        script_close(s);
+        return NULL;
+    }
+    return s;
+}
+
+bool script_update(Script *script, CwError *error)
+{
+    return run_protected(script, run_update, error);
+}
+
+bool script_draw(Script *script, CwError *error)
+{
+    return run_protected(script, run_draw, error);
+}
+
+void script_close(Script *script)
+{
+    if (!script) return;
+    lua_close(script->L);
+    free(script);
+}

@@ -1,0 +1,198 @@
+/* The desktop development player: a raylib window around player/. */
+#include <stdio.h>
+#include <string.h>
+
+#include "raylib.h"
+
+#include "../../player/player.h"
+#include "../platform.h"
+#include "file_watch.h"
+
+#define WATCH_SECONDS 0.1
+
+static RenderTexture2D screen;   /* the game's picture at its own resolution */
+
+/* ---- platform.h ---- */
+
+void platform_poll_input(bool held[CW_BUTTON_COUNT])
+{
+    held[CW_LEFT] = IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A);
+    held[CW_RIGHT] = IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D);
+    held[CW_UP] = IsKeyDown(KEY_UP) || IsKeyDown(KEY_W);
+    held[CW_DOWN] = IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S);
+    held[CW_A] = IsKeyDown(KEY_Z);
+    held[CW_B] = IsKeyDown(KEY_X);
+    held[CW_START] = IsKeyDown(KEY_ENTER);
+}
+
+/* Draw text wrapped to `width`, and return the y position below it. Nothing is
+ * drawn past `bottom`: text that does not fit ends in "...". */
+static int draw_wrapped(const char *text, int x, int y, int width, int bottom,
+                        int size, Color color)
+{
+    int line_height = size + size / 4;
+    while (*text && y + size <= bottom) {
+        char line[256 + 3];          /* room to add "..." */
+        int length = 0, last_space = 0;
+        while (text[length] && text[length] != '\n' && length < 255) {
+            line[length] = text[length];
+            line[length + 1] = '\0';
+            if (length > 0 && MeasureText(line, size) > width) break;
+            if (text[length] == ' ') last_space = length;
+            length++;
+        }
+        /* Stopped partway through a word? Go back to the space before it. */
+        bool line_ended = text[length] == '\0' || text[length] == '\n' || text[length] == ' ';
+        if (!line_ended && last_space > 0) length = last_space;
+
+        text += length;
+        if (*text == ' ' || *text == '\n') text++;
+
+        line[length] = '\0';
+        if (*text && y + line_height + size > bottom) {   /* no room for the rest */
+            strcpy(line + length, "...");
+            while (length > 0 && MeasureText(line, size) > width)
+                strcpy(line + --length, "...");
+        }
+        DrawText(line, x, y, size, color);
+        y += line_height;
+    }
+    return y;
+}
+
+/* Drawn at window resolution rather than the game's, so it stays readable. */
+static void draw_error(const CwError *error)
+{
+    int width = GetScreenWidth(), height = GetScreenHeight();
+    int size = height >= 600 ? 30 : 20, margin = size, text_width = width - margin * 2;
+
+    DrawRectangle(0, 0, width, height, (Color){30, 8, 16, 230});
+    DrawRectangle(0, 0, width, size / 4, (Color){230, 60, 70, 255});
+
+    /* The footer has a fixed place, and everything else must end above it. */
+    const char *footer = "Save a file or press R / F5 to reload";
+    int footer_size = MeasureText(footer, 20) <= text_width ? 20 : 10;
+    int footer_y = height - margin - footer_size;
+    int bottom = footer_y - size / 2;
+    DrawText(footer, margin, footer_y, footer_size, GRAY);
+
+    int y = draw_wrapped("Script error - game paused", margin, margin, text_width,
+                         bottom, size, (Color){255, 110, 110, 255});
+    y += size / 2;
+    if (error->file[0]) {
+        const char *where = error->line > 0
+            ? TextFormat("%s, line %d", error->file, error->line) : error->file;
+        /* Leave room for at least one line of the message. */
+        y = draw_wrapped(where, margin, y, text_width, bottom - size - size / 2, size,
+                         (Color){255, 210, 90, 255});
+        y += size / 2;
+    }
+    draw_wrapped(error->message, margin, y, text_width, bottom, size, RAYWHITE);
+}
+
+void platform_present(const CwCore *core, const CwError *error)
+{
+    if (screen.texture.width != core->width || screen.texture.height != core->height) {
+        if (screen.id) UnloadRenderTexture(screen);
+        screen = LoadRenderTexture(core->width, core->height);
+        SetTextureFilter(screen.texture, TEXTURE_FILTER_POINT);
+        SetWindowMinSize(core->width, core->height);
+    }
+
+    BeginTextureMode(screen);
+    ClearBackground(BLACK);
+    for (int i = 0; i < core->draw_count; i++) {
+        const CwDrawCommand *d = &core->draws[i];
+        Color color = {d->color.r, d->color.g, d->color.b, 255};
+        /* Clear with a rectangle, because raylib queues rectangles but runs
+         * ClearBackground() at once, which would put it under earlier ones. */
+        if (d->kind == CW_DRAW_CLEAR)
+            DrawRectangle(0, 0, core->width, core->height, color);
+        else if (d->w > 0 && d->h > 0)
+            DrawRectangle(d->x, d->y, d->w, d->h, color);
+    }
+    EndTextureMode();
+
+    /* The largest whole-number scale that fits, centered. */
+    int scale_x = GetScreenWidth() / core->width;
+    int scale_y = GetScreenHeight() / core->height;
+    int scale = scale_x < scale_y ? scale_x : scale_y;
+    if (scale < 1) scale = 1;
+    int width = core->width * scale, height = core->height * scale;
+
+    /* Render textures are stored upside down, hence the negative height. */
+    Rectangle source = {0, 0, (float)core->width, (float)-core->height};
+    Rectangle target = {(float)((GetScreenWidth() - width) / 2),
+                        (float)((GetScreenHeight() - height) / 2),
+                        (float)width, (float)height};
+    BeginDrawing();
+    ClearBackground(BLACK);
+    DrawTexturePro(screen.texture, source, target, (Vector2){0, 0}, 0, WHITE);
+    if (error) draw_error(error);
+    EndDrawing();
+}
+
+/* ---- Hot reload ---- */
+
+/* True once per batch of saves. Waits until two checks in a row agree, so a
+ * file is not loaded while the editor is still writing it. */
+static bool files_changed(const char *dir, uint64_t *loaded, uint64_t *previous)
+{
+    static double next_check;
+    if (GetTime() < next_check) return false;
+    next_check = GetTime() + WATCH_SECONDS;
+
+    uint64_t now = file_watch_signature(dir);
+    bool settled = now == *previous;
+    *previous = now;
+    if (!settled || now == *loaded) return false;
+    *loaded = now;
+    return true;
+}
+
+static void update_title(const Player *player)
+{
+    SetWindowTitle(TextFormat("%s - Cartwheel", player->title));
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 2 || (argc == 2 && argv[1][0] == '-')) {
+        fprintf(stderr, "usage: cartwheel [path/to/game]\n");
+        return 2;
+    }
+    const char *game_dir = argc == 2 ? argv[1] : "games/starter";
+    if (strlen(game_dir) >= CW_PATH_MAX) {
+        fprintf(stderr, "cartwheel: the game path is too long\n");
+        return 2;
+    }
+
+    SetTraceLogLevel(LOG_WARNING);
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
+    InitWindow(960, 720, "Cartwheel");
+    if (!IsWindowReady()) {
+        fprintf(stderr, "cartwheel: could not open a window\n");
+        return 1;
+    }
+    SetTargetFPS(240);           /* only matters if vsync is unavailable */
+
+    static Player player;        /* static because it is large for the stack */
+    /* Look at the files before loading them, so a save in between is noticed. */
+    uint64_t loaded = file_watch_signature(game_dir), previous = loaded;
+    player_init(&player, game_dir);
+    update_title(&player);
+
+    while (!WindowShouldClose()) {
+        if (files_changed(game_dir, &loaded, &previous)
+            || IsKeyPressed(KEY_F5) || IsKeyPressed(KEY_R)) {
+            player_reload(&player);
+            update_title(&player);
+        }
+        player_frame(&player, GetFrameTime());
+    }
+
+    player_shutdown(&player);
+    UnloadRenderTexture(screen);
+    CloseWindow();
+    return 0;
+}

@@ -1,14 +1,16 @@
 # Cartwheel
 
-A hobby engine for making small 2D games for retro consoles in beginner-friendly languages.
+A hobby 2D game engine strictly for retro consoles, designed to be fun to hand-code in beginner-friendly, high-level languages.
 
-Write a game as a script, run it on your desktop, then run it on a real console. The Nintendo Wii comes first. More consoles and more scripting languages come later, and the SNES is the dream.
+Write a game as a script, iterate quickly in the desktop development player, then run it on a real console. The Nintendo Wii comes first. More consoles and scripting languages (Ruby, Python) come later, and the SNES is the dream.
 
-**Status:** planning. There is no engine code yet.
+**Status:** early. The desktop player runs quick scripts (`update`/`draw`, `clear`, `rect`, `button`). GameObjects, sprites, audio and the Wii port do not exist yet.
 
 ## What a game might look like
 
 A first draft. The API is not final.
+
+Quick script style:
 
 ```lua
 local x = 100
@@ -24,14 +26,54 @@ function draw()
 end
 ```
 
+Unity-inspired GameObject and Component style:
+
+```lua
+local Player = component("Player")
+
+function Player:start()
+  self.speed = self.speed or 2
+end
+
+function Player:update()
+  if button("right") then self.object.x = self.object.x + self.speed end
+end
+
+local p = object(100, 100)
+p:add(Sprite, { image = "player.png" })
+p:add(Player, { speed = 3 })
+```
+
+## Build and run
+
+On Windows you need Visual Studio (C++ workload), CMake, Ninja and Git. In an "x64 Native Tools Command Prompt":
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+build\cartwheel.exe games\starter
+ctest --test-dir build --output-on-failure
+```
+
+The first configure downloads raylib. Add `-DCARTWHEEL_DESKTOP=OFF` to build only the headless tests, without raylib.
+
+| Virtual button | Keys |
+|---|---|
+| `left` `right` `up` `down` | Arrow keys or WASD |
+| `a`, `b`, `start` | Z, X, Enter |
+| (reload the game) | F5 or R |
+
+Saving any `.lua` or `.ini` file in the game folder also restarts the game.
+
 ## Roadmap
 
-- [ ] Desktop player: run a script, reload it on save, show errors on screen
-- [ ] Run the same script in Dolphin, and decide between Luau and plain Lua
+- [x] Desktop dev player: run a Lua 5.4 script, reload on save, show errors on screen
+- [ ] GameObjects, Components, sprites, and basic audio
+- [ ] Run the same game in Dolphin, then on a real Wii
 - [ ] Finish one small game on desktop and Wii
 - [ ] Add a second scripting language (Ruby or Python)
 - [ ] Add a second console (probably Dreamcast or PSP)
 - [ ] Build the editor
 - [ ] SNES
 
-See [docs/architecture.md](docs/architecture.md) for the design and the reasons behind it.
+See [docs/architecture.md](docs/architecture.md) for the design, folder layout, and the reasons behind them.

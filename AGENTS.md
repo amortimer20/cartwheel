@@ -6,17 +6,18 @@ Hobby retro-console game engine. Read `docs/architecture.md` before proposing de
 
 - Agents write the engine, tools, build scripts and tests.
 - The developer writes the games, shapes the scripting API and directs the work. They enjoy game scripting more than engine building, so get them to something scriptable quickly.
-- They are new to Lua and Luau. Explain language features briefly as they come up.
+- They are new to Lua, and familiar with Unity's GameObject/Component style. Explain Lua features briefly as they come up (comparing with Unity/C# where helpful).
 - Leave writing the actual games to them unless asked. Tiny starter and test scripts are fine.
 
 ## Working style
 
 - Work in small steps that end with something visible on screen.
 - Keep the engine small and documented, since the developer maintains code they did not write.
+- Respect architectural boundaries: `core/` includes no platform or Lua headers and never calls scripts; desktop features must stay within retro console constraints.
 - Ask before pushing. This repo is public.
 
 ## Next step
 
-Nothing is built yet. Start with the desktop player: open a raylib window, run a Luau script, reload it on save, show errors on screen, and include a tiny starter script. Then run the Luau trial in Dolphin.
+The desktop dev player works (see README for building and testing). Next, add `GameObject`/Component support, sprites, audio, and validate on Wii in Dolphin.
 
-The development machine is Ubuntu under WSL2. CMake, the Wii toolchain and Dolphin were not installed when last checked. Dolphin should be installed on the Windows side.
+This checkout is on Windows (`C:\Users\agm20\Workspace\cartwheel`), also accessible from WSL2. Build tools (CMake, C compiler, devkitPPC, Dolphin) need to be checked/installed before building.
