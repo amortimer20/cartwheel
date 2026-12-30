@@ -53,12 +53,15 @@ if(NINTENDO_WII)
   target_compile_definitions(lua PRIVATE LUAI_MAXCCALLS=64)
   set(CARTWHEEL_WII_GAME "${CMAKE_CURRENT_SOURCE_DIR}/games/starter" CACHE PATH
       "Game directory to embed, or empty to read from SD")
-  add_library(wii_stb STATIC third_party/stb/png.c)
-  target_include_directories(wii_stb PUBLIC third_party/stb)
+  add_library(wii_decoders STATIC third_party/stb/png.c third_party/stb/stb_vorbis.c
+    third_party/dr_libs/wav.c)
+  target_include_directories(wii_decoders PUBLIC third_party/stb third_party/dr_libs)
+  target_compile_definitions(wii_decoders PUBLIC STB_VORBIS_NO_PUSHDATA_API DR_WAV_NO_WCHAR)
   add_executable(cartwheel_wii platform/wii/main.c platform/wii/video.c
-    platform/wii/game_fs.c platform/wii/audio_stub.c)
+    platform/wii/game_fs.c platform/wii/audio.c)
   set_target_properties(cartwheel_wii PROPERTIES C_EXTENSIONS ON)
-  target_link_libraries(cartwheel_wii PRIVATE cartwheel_options cartwheel_player wii_stb fat)
+  target_link_libraries(cartwheel_wii PRIVATE cartwheel_options cartwheel_player wii_decoders
+    fat aesnd)
 
   if(CARTWHEEL_WII_GAME)
     enable_language(ASM)

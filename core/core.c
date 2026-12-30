@@ -17,6 +17,7 @@ static const CwProfile profiles[] = {
         .max_texture_size = 1024, .max_texture_bytes = 16 * 1024 * 1024,
         .max_draw_commands = CW_DRAW_CAPACITY,
         .max_sounds = CW_SOUND_CAPACITY, .max_music = CW_MUSIC_CAPACITY,
+        .max_sound_bytes = 16 * 1024 * 1024,
         .max_voices = CW_VOICE_CAPACITY,
     },
 };

@@ -4,7 +4,7 @@ A hobby 2D game engine strictly for retro consoles, designed to be fun to hand-c
 
 Write a game as a script, iterate quickly in the desktop development player, then run it on a real console. The Nintendo Wii comes first. More consoles and scripting languages (Ruby, Python) come later, and the SNES is the dream.
 
-**Status:** early. The desktop player runs Lua scripts with GameObjects, components, PNG sprites, rectangular colliders and basic audio. The Wii port is still ahead.
+**Status:** early. The desktop player runs Lua scripts with GameObjects, components, PNG sprites, rectangular colliders and basic audio. The same games also build for the Wii, which still needs testing on real hardware.
 
 ## What a game might look like
 
@@ -62,7 +62,8 @@ stop_music()
 ```
 
 - One music track plays at a time. `play_music` always starts from the beginning, so call it once rather than in every `update()`.
-- The Wii profile plays up to 16 sounds at once, and a new one replaces the oldest. It allows 64 sound files and 16 music files per load.
+- The Wii profile plays up to 16 sounds at once, and a new one replaces the oldest. It allows 64 sound files and 16 music files per load. Loaded sounds can use 16 MiB in total, counted as 16-bit samples (about 3 minutes of 44.1 kHz mono), so use music for long recordings.
+- For the Wii, use mono or stereo files with sample rates up to 144 kHz.
 - Audio pauses on a script error and stops on reload.
 
 ## Build and run
@@ -85,6 +86,33 @@ The first configure downloads raylib. Add `-DCARTWHEEL_DESKTOP=OFF` to build onl
 | (reload the game) | F5 or R |
 
 Saving any `.lua`, `.png`, `.wav`, `.ogg` or `.ini` file in the game folder also restarts the game.
+
+### Building & running on Wii
+
+The Wii compiler runs in devkitPro's container, so you only need [Podman](https://podman.io) (on Windows, inside WSL2). From the repo folder:
+
+```
+podman run --rm -v "$PWD":/work -w /work docker.io/devkitpro/devkitppc:latest \
+  bash -c "cmake --preset wii && cmake --build --preset wii"
+```
+
+This makes `build-wii/cartwheel_wii.dol` with the starter game built in. For another game inside the repo, add `-DCARTWHEEL_WII_GAME=/work/games/my-game` after `--preset wii`. Open the `.dol` in Dolphin, or copy it to an SD card as `apps/cartwheel/boot.dol` for the Homebrew Channel.
+
+To read the game from the SD card instead, so you can change it without rebuilding, leave the game path empty:
+
+```
+podman run --rm -v "$PWD":/work -w /work docker.io/devkitpro/devkitppc:latest \
+  bash -c "cmake --preset wii -B build-wii-sd -DCARTWHEEL_WII_GAME= && cmake --build build-wii-sd"
+```
+
+Copy `build-wii-sd/cartwheel_wii.dol` to `apps/cartwheel/boot.dol`, and the contents of the game folder to `apps/cartwheel/game/`.
+
+| Virtual button | Wii Remote (sideways) | Classic Controller | GameCube |
+|---|---|---|---|
+| `left` `right` `up` `down` | D-pad | D-pad | D-pad or stick |
+| `a`, `b`, `start` | 2, 1, + | a, b, + | A, B, Start |
+| (reload the game) | - | - | Z |
+| (exit) | HOME | HOME | L + R + Start |
 
 ## Roadmap
 

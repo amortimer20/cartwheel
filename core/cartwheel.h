@@ -40,6 +40,7 @@ typedef struct CwProfile {
     int max_objects, max_sprites, max_texture_size;
     size_t max_texture_bytes;
     int max_sounds, max_music;  /* distinct files per load */
+    size_t max_sound_bytes;     /* all loaded sounds, as 16-bit samples */
     int max_voices;             /* sound effects heard at once, music not included */
 } CwProfile;
 

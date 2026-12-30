@@ -358,6 +358,7 @@ static void test_audio_core(void)
     static CwCore c;
     CwProfile profile = *cw_default_profile();
     CHECK(profile.max_voices == 16 && profile.max_sounds > 0 && profile.max_music > 0);
+    CHECK(profile.max_sound_bytes == 16 * 1024 * 1024);
     profile.max_sounds = 2;
     profile.max_music = 1;
     cw_reset(&c, &profile, 320, 240);

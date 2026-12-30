@@ -73,6 +73,7 @@ typedef struct Voice {
 } Voice;
 
 static Sound sounds[CW_SOUND_CAPACITY];
+static size_t sound_bytes;      /* decoded size of all loaded sounds */
 static Voice voices[CW_VOICE_CAPACITY];
 static unsigned sounds_started;
 static Music music;             /* only the current track is kept open */
@@ -97,6 +98,7 @@ void platform_audio_reset(void)
         if (IsSoundValid(sounds[i])) UnloadSound(sounds[i]);
     memset(voices, 0, sizeof voices);
     memset(sounds, 0, sizeof sounds);
+    sound_bytes = 0;
     sounds_started = 0;
 }
 
@@ -124,13 +126,27 @@ static bool play_sound(const CwCore *core, int id, const char *dir, CwError *err
     if (!IsSoundValid(sounds[id])) {
         char path[CW_PATH_MAX * 2];
         snprintf(path, sizeof path, "%s/%s", dir, core->sounds[id]);
-        sounds[id] = LoadSound(path);
+        Wave wave = LoadWave(path);
+        /* Charge 16-bit samples, as the console stores them. Dividing avoids
+         * overflow. A file that failed to load has no channels. */
+        size_t frame_bytes = (size_t)wave.channels * 2;
+        size_t budget = core->profile->max_sound_bytes;
+        if (frame_bytes > 0 && wave.frameCount > (budget - sound_bytes) / frame_bytes) {
+            UnloadWave(wave);
+            snprintf(error->message, sizeof error->message,
+                     "Cannot load %.350s. Total sound memory exceeds %zu bytes.",
+                     core->sounds[id], budget);
+            return false;
+        }
+        if (IsWaveValid(wave)) sounds[id] = LoadSoundFromWave(wave);
+        UnloadWave(wave);
         if (!IsSoundValid(sounds[id])) {
             snprintf(error->message, sizeof error->message,
                      "Cannot play %.380s. Check that the file exists and is a WAV sound.",
                      core->sounds[id]);
             return false;
         }
+        sound_bytes += wave.frameCount * frame_bytes;
     }
 
     int voice_count = core->profile->max_voices;

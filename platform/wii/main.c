@@ -72,6 +72,7 @@ int main(void)
 {
     SYS_STDIO_Report(true);
     bool sixty_hz = video_init();
+    audio_init();
     PAD_Init();
     WPAD_Init();
     SYS_SetPowerCallback(power_pressed);
@@ -95,6 +96,7 @@ int main(void)
         player_frame(&player, dt);
     }
     player_shutdown(&player);
+    audio_shutdown();
     WPAD_Shutdown();
     if (power_off) SYS_ResetSystem(SYS_POWEROFF, 0, 0);
     return 0;
