@@ -35,7 +35,13 @@ if(UNIX)
   target_link_libraries(cartwheel_core PUBLIC m)
 endif()
 
+# Embed Lua source as bytes so the player needs no engine files at runtime.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS script/lua/object.lua)
+file(READ script/lua/object.lua object_source HEX)
+string(REGEX REPLACE "(..)" "0x\\1," object_bytes "${object_source}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/object.inc" "${object_bytes}\n")
 add_library(cartwheel_script STATIC script/lua/lua_script.c)
+target_include_directories(cartwheel_script PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(cartwheel_script PRIVATE cartwheel_options lua PUBLIC cartwheel_core)
 
 # player.c calls platform_*() functions, which each executable supplies.

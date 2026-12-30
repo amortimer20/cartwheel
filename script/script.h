@@ -16,6 +16,7 @@ Script *script_open(CwCore *core, const char *game_dir, CwError *error);
 /* Call the game's update() or draw(), if it has one. After a failure the only
  * useful thing left to do is script_close(). */
 bool script_update(Script *script, CwError *error);
+bool script_events(Script *script, CwError *error);
 bool script_draw(Script *script, CwError *error);
 
 /* Free the VM and everything the script allocated. NULL is allowed. */

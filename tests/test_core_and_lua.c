@@ -14,6 +14,16 @@ static bool stub_held[CW_BUTTON_COUNT];
 static int stub_polls, stub_presents;
 static bool stub_showed_error;
 
+void platform_unload_sprites(void) {}
+
+bool platform_prepare_sprites(const CwCore *core, const char *dir, CwError *error)
+{
+    (void)core;
+    (void)dir;
+    (void)error;
+    return true;
+}
+
 void platform_poll_input(bool held[CW_BUTTON_COUNT])
 {
     memcpy(held, stub_held, sizeof stub_held);
@@ -98,6 +108,39 @@ static void test_starter(void)
     static Player starter;
     memset(stub_held, 0, sizeof stub_held);
     player_init(&starter, starter_dir);
+    player_frame(&starter, STEP);
+    CHECK(!starter.paused && !strcmp(starter.title, "Starter"));
+    CwColor navy;
+    CHECK(cw_find_color(&starter.core, "navy", &navy));
+    CHECK(starter.core.draw_count == 3 && starter.core.draws[0].kind == CW_DRAW_CLEAR);
+    CHECK(!memcmp(&starter.core.draws[0].color, &navy, sizeof navy));
+    CHECK(starter.core.draws[1].kind == CW_DRAW_SPRITE);
+    CHECK(!strcmp(starter.core.sprites[starter.core.draws[2].sprite_id], "assets/player.png"));
+    stub_held[CW_RIGHT] = true;
+    for (int i = 0; i < 24; i++) player_frame(&starter, STEP);
+    CHECK(starter.core.draw_count == 3 && starter.core.draws[2].x == 200);
+    player_frame(&starter, STEP);
+    CHECK(!starter.paused && starter.core.draw_count == 2 && starter.core.draws[1].x == 202);
+    stub_held[CW_RIGHT] = false;
+    player_reload(&starter);
+    player_frame(&starter, STEP);
+    CHECK(starter.core.draw_count == 3 && starter.core.draws[2].x == 152);
+    player_shutdown(&starter);
+}
+
+/* Keep exercising the original quick-script starter alongside the sprite game. */
+static void test_quick_script(void)
+{
+    static Player starter;
+    memset(stub_held, 0, sizeof stub_held);
+    write_file("game.ini", "title = Starter");
+    write_file("main.lua",
+        "local x,y = 152,112 function update() "
+        "if button('right') then x=x+2 end if button('left') then x=x-2 end "
+        "if button('down') then y=y+2 end if button('up') then y=y-2 end end "
+        "function draw() clear('navy') rect(x,y,16,16,'gold') end");
+    player_init(&starter, game_dir);
+    write_file("game.ini", "");
     CHECK(!starter.paused);
     CHECK(strcmp(starter.title, "Starter") == 0);
     CHECK(starter.core.width == 320 && starter.core.height == 240);
@@ -143,6 +186,137 @@ static void test_core(void)
     CHECK(core.draws[0].x == -1 && core.draws[0].y == 1 && core.draws[0].w == 32767);
     while (core.draw_count < core.profile->max_draw_commands) cw_clear(&core, "red");
     CHECK(!cw_clear(&core, "red") && strstr(core.error, "too many"));
+}
+
+static void test_objects(void)
+{
+    static CwCore c;
+    CwProfile profile = *cw_default_profile();
+    profile.max_objects = 2;
+    profile.max_sprites = 1;
+    cw_reset(&c, &profile, 320, 240);
+    CwId a = cw_object_create(&c, 0, 0), b = cw_object_create(&c, 3, 0);
+    CHECK(a && b && a != b && !cw_object_get(&c, 0));
+    CHECK(cw_sprite_register(&c, "a.png") == 0);
+    CHECK(cw_sprite_register(&c, "a.png") == 0 && cw_sprite_register(&c, "b.png") < 0);
+    CwObject *first = cw_object_get(&c, a), *second = cw_object_get(&c, b);
+    first->w = first->h = second->w = second->h = 3;
+    CwId left, right;
+    cw_test_overlaps(&c);
+    CHECK(!cw_next_collision(&c, &left, &right));
+    first->ox = 1;
+    cw_test_overlaps(&c);
+    CHECK(cw_next_collision(&c, &left, &right) && left == a && right == b);
+    CHECK(!cw_next_collision(&c, &left, &right));
+    second->active = false;
+    cw_test_overlaps(&c);
+    CHECK(!cw_next_collision(&c, &left, &right));
+    second->active = true;
+    cw_test_overlaps(&c);
+    CHECK(cw_object_destroy(&c, a) && !cw_object_get(&c, a));
+    CHECK(!cw_object_create(&c, 1, 1) && !cw_next_collision(&c, &left, &right));
+    cw_core_flush_destroyed(&c);
+    CwId fresh = cw_object_create(&c, 4, 5);
+    CHECK(fresh && fresh != a && cw_object_get(&c, fresh) == first);
+    CHECK(!cw_object_get(&c, a) && !cw_object_destroy(&c, a) && cw_object_get(&c, fresh));
+    CHECK(first->w == 0 && first->active && first->sprite_id == -1);
+
+    load("local o=object() o.add(Sprite)");
+    CHECK(error_is("main.lua", 1, "did you mean ':'"));
+    load("local o=object() o.get(Sprite)");
+    CHECK(error_is("main.lua", 1, "did you mean ':'"));
+    load("local o=object() o.destroy()");
+    CHECK(error_is("main.lua", 1, "did you mean ':'"));
+    load("object():add(Sprite)");
+    CHECK(error_is("main.lua", 1, "Sprite.image"));
+    load("object():add(Collider,{h=1})");
+    CHECK(error_is("main.lua", 1, "Collider.w"));
+    load("object():add(Collider,{w=1,h='bad'})");
+    CHECK(error_is("main.lua", 1, "Collider.h"));
+    load("local o=object() o.x='abc'");
+    CHECK(error_is("main.lua", 1, "GameObject.x"));
+    load("local o=object() o.alive=false");
+    CHECK(error_is("main.lua", 1, "read-only"));
+    load("for i=1,513 do object() end");
+    CHECK(error_is("main.lua", 1, "too many objects"));
+    load("object():add(Sprite,{image='../outside.png'})");
+    CHECK(player.paused && strstr(player.error.message, "relative PNG"));
+    load("object():add(Collider,{w=0,h=1})");
+    CHECK(player.paused && strstr(player.error.message, "positive"));
+    load("local a=object() local s=a:add(Sprite,{image='a.png'}) "
+         "a:destroy() function update() if n then object() s.visible=false end n=true end");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && player.core.object_count == 0);
+    player_frame(&player, STEP);
+    CHECK(error_is("main.lua", 1, "destroyed"));
+
+    load("local function make(x,l) local o=object(x,2) o.layer=l "
+         "local s=o:add(Sprite,{image='a.png'}) assert(o:get(Sprite)==s and s.visible) "
+         "return o end "
+         "local old=make(1,0) make(2,0) make(3,-1) make(4,1).active=false "
+         "make(5,1):get(Sprite).visible=false old:destroy() "
+         "function update() if n then make(6,0) end n=true end "
+         "function draw() rect(9,0,1,1,'red') end");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && player.core.draw_count == 3 && player.core.sprite_count == 1);
+    player_frame(&player, STEP);
+    CHECK(draw_at(0)->x == 3 && draw_at(1)->x == 2 && draw_at(2)->x == 6);
+    CHECK(draw_at(3)->kind == CW_DRAW_RECT && draw_at(3)->x == 9);
+}
+
+static void test_callbacks(void)
+{
+    load("local C=component('C') local log='' "
+         "local function mark(s) log=log..s end "
+         "function C:start() mark('s'..self.name) end "
+         "function C:update() mark('u'..self.name) end "
+         "function C:on_collide(other) mark(self.name..other.tag) "
+         "if other.tag=='b' then other:destroy() "
+         "assert(not other.alive and other.x==1) end end "
+         "function C:on_destroy() mark('d'..self.name) end "
+         "for _,name in ipairs{'a','b','c'} do local o=object(1,2,name) "
+         "local col=o:add(Collider,{w=2,h=3}) col.ox=1 assert(o:get(Collider).ox==1) "
+         "local v=o:add(C,{name=name}) assert(o:get(C)==v) end "
+         "function update() mark('g') end "
+         "function draw() assert(log=='sasbscuaubucgabbaaccadb',log) end");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && player.core.object_count == 2);
+
+    load("local B,E=component('Bullet'),component('Enemy') "
+         "local b,e=object(3,4,'bullet'),object(3,4) b.layer=7 assert(b.alive) "
+         "b:add(Collider,{w=1,h=1}) e:add(Collider,{w=1,h=1}) "
+         "function B:on_collide() self.object:destroy() end "
+         "function E:on_collide(o) assert(not o.alive and o.tag=='bullet' and o.x==3) hit=true end "
+         "function B:on_destroy() local o=self.object "
+         "assert(hit and o.y==4 and o.layer==7 and o.active and not o.alive) done=true end "
+         "b:add(B) e:add(E) function draw() assert(done and not b.alive) "
+         "assert(not pcall(function() return b.x end)) end");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && player.core.object_count == 1);
+
+    load("local C=component('C') function C:on_destroy() error('never started') end "
+         "local a=object() a:add(C) a:destroy()");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && player.core.object_count == 0);
+
+    load("local C=component('C') local a,b=object(),object() "
+         "function C:update() self.object:destroy() end "
+         "function C:on_destroy() if self.object==a then b:destroy() end end "
+         "a:add(C) b:add(C) b.active=false");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && player.core.object_count == 0);
+
+    load("local C=component('C') local n=0 "
+         "function C:start() n=n+1 end function C:update() assert(n==1) end "
+         "function update() if n==0 and not added then added=true object():add(C) end end "
+         "function draw() rect(n,0,1,1,'red') end");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && draw_at(0)->x == 0);
+    player_frame(&player, STEP * 2);
+    CHECK(!player.paused && draw_at(0)->x == 1);
+    load("local C=component('C') function C:update() while true do end end object():add(C)");
+    player_frame(&player, STEP);
+    CHECK(error_is("main.lua", 1, "too long"));
 }
 
 static void test_timing(void)
@@ -367,6 +541,10 @@ static void test_file_watch(void)
     CHECK(after != before);
     write_file("sub/thing.lua", "-- changed too");
     CHECK(file_watch_signature(game_dir) != after);
+    write_file("sub/art.png", "a");
+    after = file_watch_signature(game_dir);
+    write_file("sub/art.png", "ab");
+    CHECK(file_watch_signature(game_dir) != after);
 }
 
 static void test_many_reloads(void)
@@ -394,6 +572,9 @@ int main(int argc, char **argv)
 
     static const struct { const char *name; void (*run)(void); } tests[] = {
         {"starter game", test_starter},
+        {"quick script", test_quick_script},
+        {"objects", test_objects},
+        {"callbacks", test_callbacks},
         {"core", test_core},
         {"fixed-step timing", test_timing},
         {"errors and recovery", test_errors_and_recovery},

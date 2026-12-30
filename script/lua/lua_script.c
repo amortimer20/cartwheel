@@ -5,6 +5,8 @@
 #include "../script.h"
 
 #include <ctype.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +15,7 @@
 #include "lua.h"
 #include "lualib.h"
 
+#define OBJECT_FILE "cartwheel/object.lua"
 #define ENTRY_FILE "main.lua"
 #define HOOK_INTERVAL 1000           /* instructions between stuck-script checks */
 #define MODULES "cartwheel.modules"  /* registry table: results of require() */
@@ -82,7 +85,7 @@ static void locate_error(lua_State *L, CwError *error)
     lua_Debug info;
     for (int level = 0; lua_getstack(L, level, &info); level++) {
         lua_getinfo(L, "Sl", &info);
-        if (info.currentline > 0) {
+        if (info.currentline > 0 && strcmp(info.short_src, OBJECT_FILE) != 0) {
             snprintf(error->file, sizeof error->file, "%s", info.short_src);
             error->line = info.currentline;
             return;
@@ -103,6 +106,7 @@ static int on_error(lua_State *L)
         snprintf(error->message, sizeof error->message,
                  "error() was given a %s instead of a message", luaL_typename(L, 1));
     } else if (split_location(lua_tostring(L, 1), error)) {
+        if (!strcmp(error->file, OBJECT_FILE)) locate_error(L, error);
         return 1;
     } else {
         snprintf(error->message, sizeof error->message, "%s", lua_tostring(L, 1));
@@ -334,6 +338,11 @@ static int check_core(lua_State *L, bool ok)
     return ok ? 0 : luaL_error(L, "%s", get_script(L)->core->error);
 }
 
+static int l_background(lua_State *L)
+{
+    return check_core(L, cw_background(get_script(L)->core, luaL_checkstring(L, 1)));
+}
+
 static int l_clear(lua_State *L)
 {
     const char *color = luaL_checkstring(L, 1);
@@ -355,6 +364,130 @@ static int l_button(lua_State *L)
     check_core(L, cw_button(get_script(L)->core, name, &held));
     lua_pushboolean(L, held);
     return 1;
+}
+
+static double finite_number(lua_State *L, int index)
+{
+    double value = luaL_checknumber(L, index);
+    if (!isfinite(value)) luaL_error(L, "expected a finite number");
+    return value;
+}
+
+static CwObject *checked_object(lua_State *L)
+{
+    CwObject *o = cw_object_get(get_script(L)->core, (CwId)luaL_checkinteger(L, 1));
+    if (!o) luaL_error(L, "GameObject has been destroyed");
+    return o;
+}
+
+static int l_create(lua_State *L)
+{
+    CwId id = cw_object_create(get_script(L)->core, finite_number(L, 1), finite_number(L, 2));
+    check_core(L, id != 0);
+    lua_pushinteger(L, id);
+    return 1;
+}
+
+static int l_destroy(lua_State *L)
+{
+    cw_object_destroy(get_script(L)->core, checked_object(L)->id);
+    return 0;
+}
+
+static int image_id(lua_State *L, int index)
+{
+    size_t length;
+    if (lua_type(L, index) != LUA_TSTRING) luaL_error(L, "Sprite.image must be a PNG path");
+    const char *path = luaL_checklstring(L, index, &length);
+    if (strlen(path) != length) luaL_error(L, "invalid Sprite.image PNG path");
+    int id = cw_sprite_register(get_script(L)->core, path);
+    check_core(L, id >= 0);
+    return id;
+}
+
+static int l_sprite(lua_State *L)
+{
+    CwObject *o = checked_object(L);
+    if (!lua_isnil(L, 3)) luaL_checktype(L, 3, LUA_TBOOLEAN);
+    o->sprite_id = image_id(L, 2);
+    o->visible = lua_isnil(L, 3) || lua_toboolean(L, 3);
+    return 0;
+}
+
+static double dimension(lua_State *L, int index, const char *key)
+{
+    double size = lua_tonumber(L, index);
+    if (lua_type(L, index) != LUA_TNUMBER || !isfinite(size) || size <= 0)
+        luaL_error(L, "Collider.%s must be a positive number", key);
+    return size;
+}
+
+static int l_collider(lua_State *L)
+{
+    CwObject *o = checked_object(L);
+    double ox = finite_number(L, 2), oy = finite_number(L, 3);
+    double w = dimension(L, 4, "w"), h = dimension(L, 5, "h");
+    o->ox = ox;
+    o->oy = oy;
+    o->w = w;
+    o->h = h;
+    return 0;
+}
+
+static int l_read(lua_State *L)
+{
+    const CwObject *o = cw_object_read(get_script(L)->core, (CwId)luaL_checkinteger(L, 1));
+    if (!o) return luaL_error(L, "GameObject has been destroyed");
+    const char *key = luaL_checkstring(L, 2);
+    if (!strcmp(key, "x")) lua_pushnumber(L, o->x);
+    else if (!strcmp(key, "y")) lua_pushnumber(L, o->y);
+    else if (!strcmp(key, "layer")) lua_pushinteger(L, o->layer);
+    else if (!strcmp(key, "active")) lua_pushboolean(L, o->active);
+    else if (!strcmp(key, "visible")) lua_pushboolean(L, o->visible);
+    else if (!strcmp(key, "image") && o->sprite_id >= 0)
+        lua_pushstring(L, get_script(L)->core->sprites[o->sprite_id]);
+    else if (!strcmp(key, "ox")) lua_pushnumber(L, o->ox);
+    else if (!strcmp(key, "oy")) lua_pushnumber(L, o->oy);
+    else if (!strcmp(key, "w")) lua_pushnumber(L, o->w);
+    else if (!strcmp(key, "h")) lua_pushnumber(L, o->h);
+    else lua_pushnil(L);
+    return 1;
+}
+
+static int l_write(lua_State *L)
+{
+    CwObject *o = checked_object(L);
+    const char *key = luaL_checkstring(L, 2);
+    if (!strcmp(key, "x") || !strcmp(key, "y")) {
+        double value = lua_tonumber(L, 3);
+        if (lua_type(L, 3) != LUA_TNUMBER || !isfinite(value))
+            return luaL_error(L, "GameObject.%s must be a finite number", key);
+        if (key[0] == 'x') o->x = value;
+        else o->y = value;
+    }
+    else if (!strcmp(key, "layer")) {
+        lua_Integer value = luaL_checkinteger(L, 3);
+        if (value < INT_MIN || value > INT_MAX) return luaL_error(L, "layer out of range");
+        o->layer = (int)value;
+    } else if (!strcmp(key, "active") || !strcmp(key, "visible")) {
+        luaL_checktype(L, 3, LUA_TBOOLEAN);
+        if (!strcmp(key, "active")) o->active = lua_toboolean(L, 3) != 0;
+        else o->visible = lua_toboolean(L, 3) != 0;
+    } else if (!strcmp(key, "image")) o->sprite_id = image_id(L, 3);
+    else if (!strcmp(key, "ox")) o->ox = finite_number(L, 3);
+    else if (!strcmp(key, "oy")) o->oy = finite_number(L, 3);
+    else if (!strcmp(key, "w")) o->w = dimension(L, 3, key);
+    else if (!strcmp(key, "h")) o->h = dimension(L, 3, key);
+    return 0;
+}
+
+static int l_next_collision(lua_State *L)
+{
+    CwId a, b;
+    if (!cw_next_collision(get_script(L)->core, &a, &b)) return 0;
+    lua_pushinteger(L, a);
+    lua_pushinteger(L, b);
+    return 2;
 }
 
 /* ---- Steps run under run_protected() ---- */
@@ -400,9 +533,26 @@ static int setup(lua_State *L)
     lua_setfield(L, LUA_REGISTRYINDEX, MODULES);
 
     lua_register(L, "require", l_require);
+    lua_register(L, "background", l_background);
     lua_register(L, "clear", l_clear);
     lua_register(L, "rect", l_rect);
     lua_register(L, "button", l_button);
+
+    static const char source[] = {
+#include "object.inc"
+    };
+    if (luaL_loadbufferx(L, source, sizeof source, "@" OBJECT_FILE, "t") != LUA_OK)
+        return lua_error(L);
+    lua_pushcfunction(L, l_create);
+    lua_pushcfunction(L, l_read);
+    lua_pushcfunction(L, l_write);
+    lua_pushcfunction(L, l_destroy);
+    lua_pushcfunction(L, l_sprite);
+    lua_pushcfunction(L, l_collider);
+    lua_pushcfunction(L, l_next_collision);
+    lua_call(L, 7, 2);
+    lua_setfield(L, LUA_REGISTRYINDEX, "cartwheel.events");
+    lua_setfield(L, LUA_REGISTRYINDEX, "cartwheel.tick");
     return 0;
 }
 
@@ -410,7 +560,7 @@ static int run_entry(lua_State *L)
 {
     load_game_file(L, ENTRY_FILE);
     lua_call(L, 0, 0);
-    if (lua_getglobal(L, "update") == LUA_TNIL
+    if (!get_script(L)->core->object_count && lua_getglobal(L, "update") == LUA_TNIL
         && lua_getglobal(L, "draw") == LUA_TNIL)
         return luaL_error(L, ENTRY_FILE " needs an update() or draw() function");
     return 0;
@@ -422,7 +572,20 @@ static int call_if_defined(lua_State *L, const char *name)
     return 0;
 }
 
-static int run_update(lua_State *L) { return call_if_defined(L, "update"); }
+static int run_update(lua_State *L)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, "cartwheel.tick");
+    lua_call(L, 0, 0);
+    return call_if_defined(L, "update");
+}
+
+static int run_events(lua_State *L)
+{
+    lua_getfield(L, LUA_REGISTRYINDEX, "cartwheel.events");
+    lua_call(L, 0, 0);
+    return 0;
+}
+
 static int run_draw(lua_State *L) { return call_if_defined(L, "draw"); }
 
 /* ---- script.h ---- */
@@ -455,6 +618,11 @@ Script *script_open(CwCore *core, const char *game_dir, CwError *error)
 bool script_update(Script *script, CwError *error)
 {
     return run_protected(script, run_update, error);
+}
+
+bool script_events(Script *script, CwError *error)
+{
+    return run_protected(script, run_events, error);
 }
 
 bool script_draw(Script *script, CwError *error)

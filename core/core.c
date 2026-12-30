@@ -13,6 +13,8 @@ static const CwProfile profiles[] = {
         .max_width = 640, .max_height = 480,
         .script_memory = 8 * 1024 * 1024,
         .script_instructions = 10 * 1000 * 1000,
+        .max_objects = CW_OBJECT_CAPACITY, .max_sprites = CW_SPRITE_CAPACITY,
+        .max_texture_size = 1024, .max_texture_bytes = 16 * 1024 * 1024,
         .max_draw_commands = CW_DRAW_CAPACITY,
     },
 };
@@ -126,6 +128,19 @@ static bool push_draw(CwCore *core, const char *function, CwDrawCommand command)
     return true;
 }
 
+bool cw_background(CwCore *core, const char *color)
+{
+    if (!cw_find_color(core, color, &core->background)) return false;
+    core->has_background = true;
+    return true;
+}
+
+bool cw_draw_background(CwCore *core)
+{
+    CwDrawCommand command = {.kind = CW_DRAW_CLEAR, .color = core->background};
+    return !core->has_background || push_draw(core, "background", command);
+}
+
 bool cw_clear(CwCore *core, const char *color)
 {
     CwDrawCommand command = {.kind = CW_DRAW_CLEAR};
@@ -157,4 +172,157 @@ bool cw_rect(CwCore *core, double x, double y, double w, double h,
     };
     return cw_find_color(core, color, &command.color)
         && push_draw(core, "rect", command);
+}
+
+
+/* Low ten bits hold slot + 1, or zero for a free slot. */
+#define SLOT_MASK 1023u
+
+CwId cw_object_create(CwCore *c, double x, double y)
+{
+    if (!isfinite(x) || !isfinite(y)) {
+        snprintf(c->error, sizeof c->error, "object coordinates must be finite");
+        return 0;
+    }
+    for (int i = 0; i < c->profile->max_objects && i < CW_OBJECT_CAPACITY; i++) {
+        CwObject *o = &c->objects[i];
+        if (o->id & SLOT_MASK) continue;
+        CwId id = o->id | (CwId)(i + 1);
+        *o = (CwObject){.id = id, .x = x, .y = y, .active = true, .sprite_id = -1};
+        c->order[c->object_count++] = i;
+        return id;
+    }
+    snprintf(c->error, sizeof c->error, "too many objects (limit %d)", c->profile->max_objects);
+    return 0;
+}
+
+static CwObject *lookup(CwCore *c, CwId id)
+{
+    unsigned slot = (id & SLOT_MASK) - 1;
+    if (slot >= CW_OBJECT_CAPACITY) return NULL;
+    CwObject *o = &c->objects[slot];
+    return o->id == id ? o : NULL;
+}
+
+const CwObject *cw_object_read(CwCore *c, CwId id)
+{
+    return lookup(c, id);
+}
+
+CwObject *cw_object_get(CwCore *c, CwId id)
+{
+    CwObject *o = lookup(c, id);
+    return o && !o->destroyed ? o : NULL;
+}
+
+bool cw_object_destroy(CwCore *c, CwId id)
+{
+    CwObject *o = cw_object_get(c, id);
+    if (!o) return false;
+    o->destroyed = true;
+    return true;
+}
+
+void cw_core_flush_destroyed(CwCore *c)
+{
+    int kept = 0;
+    for (int i = 0; i < c->object_count; i++) {
+        int slot = c->order[i];
+        CwObject *o = &c->objects[slot];
+        if (o->destroyed)
+            o->id = (o->id | SLOT_MASK) + 1u;
+        else
+            c->order[kept++] = slot;
+    }
+    c->object_count = kept;
+    c->event_limit = 0;
+}
+
+int cw_sprite_register(CwCore *c, const char *path)
+{
+    size_t n = strlen(path);
+    if (n < 5 || n >= CW_PATH_MAX || strcmp(path + n - 4, ".png") ||
+        path[0] == '/' || strpbrk(path, ":\\") || strstr(path, "..") || strstr(path, "//")) {
+        snprintf(c->error, sizeof c->error, "Sprite.image expected a relative PNG path like assets/player.png");
+        return -1;
+    }
+    for (int i = 0; i < c->sprite_count; i++)
+        if (!strcmp(path, c->sprites[i])) return i;
+    if (c->sprite_count >= c->profile->max_sprites || c->sprite_count >= CW_SPRITE_CAPACITY) {
+        snprintf(c->error, sizeof c->error, "too many sprites (limit %d)", c->profile->max_sprites);
+        return -1;
+    }
+    strcpy(c->sprites[c->sprite_count], path);
+    return c->sprite_count++;
+}
+
+static CwObject *ordered(CwCore *c, int index)
+{
+    return &c->objects[c->order[index]];
+}
+
+static bool collidable(const CwObject *o)
+{
+    return o->active && !o->destroyed && o->w > 0 && o->h > 0;
+}
+
+void cw_test_overlaps(CwCore *c)
+{
+    c->event_a = 0;
+    c->event_b = 1;
+    c->event_limit = c->object_count;
+    for (int i = 0; i < c->event_limit; i++) {
+        CwObject *a = ordered(c, i);
+        memset(c->overlaps[i], 0, sizeof c->overlaps[i]);
+        if (!collidable(a)) continue;
+        for (int j = i + 1; j < c->event_limit; j++) {
+            CwObject *b = ordered(c, j);
+            if (!collidable(b)) continue;
+            double dx = (b->x + b->ox) - (a->x + a->ox);
+            double dy = (b->y + b->oy) - (a->y + a->oy);
+            if (dx < a->w && dx > -b->w && dy < a->h && dy > -b->h)
+                c->overlaps[i][j / 8] |= (uint8_t)(1u << (j % 8));
+        }
+    }
+}
+
+bool cw_next_collision(CwCore *c, CwId *a, CwId *b)
+{
+    while (c->event_a < c->event_limit) {
+        int i = c->event_a;
+        while (c->event_b < c->event_limit) {
+            int j = c->event_b++;
+            if (!(c->overlaps[i][j / 8] & (1u << (j % 8)))) continue;
+            if (!collidable(ordered(c, i)) || !collidable(ordered(c, j))) continue;
+            *a = ordered(c, i)->id;
+            *b = ordered(c, j)->id;
+            return true;
+        }
+        c->event_b = ++c->event_a + 1;
+    }
+    return false;
+}
+
+bool cw_draw_objects(CwCore *c)
+{
+    /* Stable insertion sort keeps equal layers in creation order. */
+    CwObject *sorted[CW_OBJECT_CAPACITY];
+    int count = 0;
+    for (int i = 0; i < c->object_count; i++) {
+        CwObject *o = ordered(c, i);
+        if (!o->active || o->destroyed || !o->visible || o->sprite_id < 0) continue;
+        int j = count++;
+        while (j && sorted[j - 1]->layer > o->layer) {
+            sorted[j] = sorted[j - 1];
+            j--;
+        }
+        sorted[j] = o;
+    }
+    for (int i = 0; i < count; i++) {
+        CwObject *o = sorted[i];
+        CwDrawCommand d = {.kind = CW_DRAW_SPRITE, .sprite_id = o->sprite_id,
+                           .x = to_pixel(o->x), .y = to_pixel(o->y)};
+        if (!push_draw(c, "Sprite", d)) return false;
+    }
+    return true;
 }

@@ -1,6 +1,6 @@
 # Architecture
 
-These are design decisions, not descriptions of working code. So far only the desktop player with quick scripts (`update`/`draw`) is built. Objects, sprites, audio and the Wii port are not.
+These are design decisions, not descriptions of working code. The desktop player supports quick scripts, GameObjects, components, colliders and sprites. Audio and the Wii port are still planned.
 
 ## Goals
 

@@ -121,6 +121,7 @@ void player_init(Player *p, const char *game_dir)
 
 void player_reload(Player *p)
 {
+    platform_unload_sprites();
     script_close(p->script);
     p->script = NULL;
     p->paused = false;
@@ -145,22 +146,27 @@ void player_reload(Player *p)
     if (!p->script) pause_on_error(p);
 }
 
-/* One fixed step, in the order given by docs/architecture.md (decision 8).
- * Objects, timers and events will slot in around the script call. */
+/* One fixed step, in the order given by docs/architecture.md (decision 8). */
 static bool step(Player *p)
 {
     bool held[CW_BUTTON_COUNT] = {false};
     platform_poll_input(held);
     cw_begin_step(&p->core, held);
-    return script_update(p->script, &p->error);
+    if (!script_update(p->script, &p->error)) return false;
+    cw_test_overlaps(&p->core);
+    if (!script_events(p->script, &p->error)) return false;
+    cw_core_flush_destroyed(&p->core);
+    return true;
 }
 
 static bool draw(Player *p)
 {
     cw_begin_draw(&p->core);
-    bool ok = script_draw(p->script, &p->error);
+    bool ok = cw_draw_background(&p->core) && cw_draw_objects(&p->core);
+    if (!ok) snprintf(p->error.message, sizeof p->error.message, "%s", p->core.error);
+    else ok = script_draw(p->script, &p->error);
     cw_end_draw(&p->core);
-    return ok;
+    return ok && platform_prepare_sprites(&p->core, p->game_dir, &p->error);
 }
 
 void player_frame(Player *p, double elapsed)
@@ -188,6 +194,7 @@ void player_frame(Player *p, double elapsed)
 
 void player_shutdown(Player *p)
 {
+    platform_unload_sprites();
     script_close(p->script);
     p->script = NULL;
 }

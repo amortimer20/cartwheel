@@ -14,6 +14,55 @@ static RenderTexture2D screen;   /* the game's picture at its own resolution */
 
 /* ---- platform.h ---- */
 
+static size_t texture_bytes;
+static Texture2D textures[CW_SPRITE_CAPACITY];
+
+void platform_unload_sprites(void)
+{
+    texture_bytes = 0;
+    for (int i = 0; i < CW_SPRITE_CAPACITY; i++) {
+        if (textures[i].id) UnloadTexture(textures[i]);
+        textures[i] = (Texture2D){0};
+    }
+}
+
+bool platform_prepare_sprites(const CwCore *core, const char *dir, CwError *error)
+{
+    int limit = core->profile->max_texture_size;
+    for (int i = 0; i < core->draw_count; i++) {
+        const CwDrawCommand *d = &core->draws[i];
+        if (d->kind != CW_DRAW_SPRITE || textures[d->sprite_id].id) continue;
+        int id = d->sprite_id;
+        char path[CW_PATH_MAX * 2];
+        snprintf(path, sizeof path, "%s/%s", dir, core->sprites[id]);
+        Image image = LoadImage(path);
+        if (image.data) {
+            if (image.width <= limit && image.height <= limit) {
+                /* Charge every PNG as RGBA8, independent of desktop storage. */
+                size_t bytes = (size_t)image.width * image.height * 4;
+                size_t budget = core->profile->max_texture_bytes;
+                if (bytes > budget - texture_bytes) {
+                    UnloadImage(image);
+                    snprintf(error->message, sizeof error->message,
+                             "Cannot load %.350s. Total texture memory exceeds %zu bytes.",
+                             core->sprites[id], budget);
+                    return false;
+                }
+                textures[id] = LoadTextureFromImage(image);
+                if (textures[id].id) texture_bytes += bytes;
+            }
+            UnloadImage(image);
+        }
+        if (!textures[id].id) {
+            snprintf(error->message, sizeof error->message,
+                     "Cannot load %.380s. Use a PNG up to %dx%d pixels.",
+                     core->sprites[id], limit, limit);
+            return false;
+        }
+    }
+    return true;
+}
+
 void platform_poll_input(bool held[CW_BUTTON_COUNT])
 {
     held[CW_LEFT] = IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A);
@@ -108,7 +157,10 @@ void platform_present(const CwCore *core, const CwError *error)
          * ClearBackground() at once, which would put it under earlier ones. */
         if (d->kind == CW_DRAW_CLEAR)
             DrawRectangle(0, 0, core->width, core->height, color);
-        else if (d->w > 0 && d->h > 0)
+        else if (d->kind == CW_DRAW_SPRITE) {
+            Texture2D texture = textures[d->sprite_id];
+            if (texture.id) DrawTexture(texture, d->x, d->y, WHITE);
+        } else if (d->w > 0 && d->h > 0)
             DrawRectangle(d->x, d->y, d->w, d->h, color);
     }
     EndTextureMode();

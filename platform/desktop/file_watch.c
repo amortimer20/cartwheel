@@ -36,7 +36,8 @@ static uint64_t visit(const char *dir, const char *name, bool is_dir,
     if (is_dir) return depth < MAX_DEPTH ? scan(path, depth + 1) : 0;
 
     const char *extension = strrchr(name, '.');
-    if (!extension || (strcmp(extension, ".lua") != 0 && strcmp(extension, ".ini") != 0))
+    if (!extension || (strcmp(extension, ".lua") != 0 && strcmp(extension, ".png")
+                       && strcmp(extension, ".ini") != 0))
         return 0;
     uint64_t hash = hash_bytes(14695981039346656037u, path, strlen(path));
     hash = hash_bytes(hash, &modified, sizeof modified);
