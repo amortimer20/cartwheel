@@ -1,4 +1,5 @@
 /build/
+/build-wii*/
 *.o
 *.elf
 *.dol

@@ -48,6 +48,41 @@ target_link_libraries(cartwheel_script PRIVATE cartwheel_options lua PUBLIC cart
 add_library(cartwheel_player STATIC player/player.c)
 target_link_libraries(cartwheel_player PRIVATE cartwheel_options PUBLIC cartwheel_script)
 
+if(NINTENDO_WII)
+  # Leave room on the 128 KiB main stack for recursive string.gsub calls.
+  target_compile_definitions(lua PRIVATE LUAI_MAXCCALLS=64)
+  set(CARTWHEEL_WII_GAME "${CMAKE_CURRENT_SOURCE_DIR}/games/starter" CACHE PATH
+      "Game directory to embed, or empty to read from SD")
+  add_library(wii_stb STATIC third_party/stb/png.c)
+  target_include_directories(wii_stb PUBLIC third_party/stb)
+  add_executable(cartwheel_wii platform/wii/main.c platform/wii/video.c
+    platform/wii/game_fs.c platform/wii/audio_stub.c)
+  set_target_properties(cartwheel_wii PROPERTIES C_EXTENSIONS ON)
+  target_link_libraries(cartwheel_wii PRIVATE cartwheel_options cartwheel_player wii_stb fat)
+
+  if(CARTWHEEL_WII_GAME)
+    enable_language(ASM)
+    file(GLOB_RECURSE game_files CONFIGURE_DEPENDS "${CARTWHEEL_WII_GAME}/*")
+    # Repack on removals too, even when all remaining files are older.
+    set(manifest "${CMAKE_CURRENT_BINARY_DIR}/game-files.txt")
+    file(GENERATE OUTPUT "${manifest}" CONTENT "${game_files}")
+    set(archive "${CMAKE_CURRENT_BINARY_DIR}/game.tar")
+    # cmake -E tar lacks ustar support in the devkitPPC image.
+    find_program(TAR_EXECUTABLE tar REQUIRED)
+    add_custom_command(OUTPUT "${archive}"
+      COMMAND "${TAR_EXECUTABLE}" cf "${archive}" --format=ustar .
+      WORKING_DIRECTORY "${CARTWHEEL_WII_GAME}"
+      DEPENDS "${manifest}" ${game_files} VERBATIM)
+    add_custom_target(game_archive DEPENDS "${archive}")
+    dkp_set_target_file(game_archive "${archive}")
+    dkp_add_embedded_binary_library(game_data game_archive)
+    target_link_libraries(cartwheel_wii PRIVATE game_data)
+    target_compile_definitions(cartwheel_wii PRIVATE EMBED_GAME)
+  endif()
+  ogc_create_dol(cartwheel_wii)
+  return()
+endif()
+
 # ---- Desktop player ----
 if(CARTWHEEL_DESKTOP)
   include(FetchContent)
