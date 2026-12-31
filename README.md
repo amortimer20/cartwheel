@@ -132,4 +132,4 @@ Copy `build-wii-sd/cartwheel_wii.dol` to `apps/cartwheel/boot.dol`, and the cont
 - [ ] Build the editor
 - [ ] SNES
 
-See [docs/architecture.md](docs/architecture.md) for the design, folder layout, and the reasons behind them.
+See [docs/cartscript-cheatsheet.md](docs/cartscript-cheatsheet.md) for the CartScript quick reference, and [docs/architecture.md](docs/architecture.md) for the design, folder layout, and the reasons behind them.
