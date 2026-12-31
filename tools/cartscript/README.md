@@ -14,6 +14,8 @@ node tools/cartscript/bin/cartscript.js dev games/starter_ts
 
 Output goes to `<game>/.cartwheel/`. Don't edit or commit it. When copying a game to an SD card, include this folder, which some file managers hide.
 
+Use `button("a")` while A is held and `buttonPressed("a")` for the first step only. Try `if (buttonPressed("a")) log("jump", this.object.x);` in a component update. Values print separated by spaces in the `dev` terminal.
+
 ## A game folder
 
 `main.ts`, any other `.ts` files, `game.ini`, `assets/`, and a `tsconfig.json` that is only for your editor (copy it from `games/starter_ts/`, and correct its two paths if your game lives elsewhere). No `package.json` or `node_modules`.

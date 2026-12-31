@@ -57,8 +57,11 @@ test("the whole API compiles", () => {
     const found = o.get(Collider);
     if (found) found.w = 2;
     background("navy"); playSound("a.wav"); playMusic("a.ogg"); playMusic("a.ogg", false); stopMusic();
-    export function update() { for (const b of buttons) if (button(b)) o.destroy(); }
+    log(); log("position", o.x, true, o, undefined);
+    export function update() { if (buttonPressed("a")) log("A"); for (const b of buttons) if (button(b)) o.destroy(); }
     export function draw() { for (const c of colors) { clear(c); rect(0, 0, 1, 1, c); } }`);
+  assert.match(output, /button_pressed\("a"\)/);
+  assert.match(output, /log\(\)/);
   assert.doesNotMatch(output, /playSound|playMusic|stopMusic|new /);
 });
 

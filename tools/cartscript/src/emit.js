@@ -15,7 +15,8 @@ const lookup = entries => Object.assign(Object.create(null), entries);
 
 // Engine functions and values, by their CartScript names.
 const engineNames = lookup({
-  button: "button", background: "background", clear: "clear", rect: "rect",
+  button: "button", buttonPressed: "button_pressed", log: "log",
+  background: "background", clear: "clear", rect: "rect",
   playSound: "play_sound", playMusic: "play_music", stopMusic: "stop_music",
   Component: "Component", Sprite: "Sprite", Collider: "Collider",
 });

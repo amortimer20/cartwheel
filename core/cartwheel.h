@@ -96,6 +96,7 @@ typedef struct CwCore {
     const CwProfile *profile;
     int width, height;          /* virtual screen size */
     bool held[CW_BUTTON_COUNT];
+    bool prev_buttons[CW_BUTTON_COUNT];
     bool drawing;               /* true between cw_begin_draw and cw_end_draw */
     bool has_background;
     CwColor background;
@@ -130,6 +131,8 @@ void cw_clear_audio(CwCore *core);   /* the platform has handled the queue */
 /* Calls exposed to scripts. On failure these return false and leave a
  * developer-friendly explanation in core->error. */
 bool cw_button(CwCore *core, const char *name, bool *held);
+bool cw_core_button_pressed(const CwCore *core, CwButton btn);
+bool cw_button_pressed(CwCore *core, const char *name, bool *pressed);
 bool cw_find_color(CwCore *core, const char *name, CwColor *color);
 bool cw_background(CwCore *core, const char *color);
 bool cw_draw_background(CwCore *core);

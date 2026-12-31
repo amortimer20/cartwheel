@@ -42,6 +42,8 @@ const friendlier = {
 
 function messageOf(diagnostic) {
   const text = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
+  if (text.startsWith("Cannot find name 'console'"))
+    return "Cannot find name 'console'. Use log(...) instead of console.log(...)";
   return friendlier[diagnostic.code]?.(text) ?? text;
 }
 

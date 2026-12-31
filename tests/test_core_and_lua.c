@@ -3,6 +3,15 @@
  * usage: cartwheel_tests <starter game folder> <empty folder to write games in> */
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#define dup _dup
+#define dup2 _dup2
+#define close _close
+#define fileno _fileno
+#else
+#include <unistd.h>
+#endif
 
 #include "../platform/desktop/file_watch.h"
 #include "../platform/platform.h"
@@ -215,6 +224,62 @@ static void test_wii_suite(void)
     player_frame(&suite, STEP);
     CHECK(!suite.paused && !stub_showed_error && suite.core.sprite_count == 2);
     player_shutdown(&suite);
+}
+
+static void test_log(void)
+{
+    char path[CW_PATH_MAX + 64], line[1100];
+    snprintf(path, sizeof path, "%s/log.txt", game_dir);
+    FILE *file = fopen(path, "w+");
+    CHECK(file != NULL);
+    if (!file) return;
+    int saved = dup(fileno(stdout));
+    CHECK(saved >= 0);
+    if (saved >= 0) {
+        CHECK(dup2(fileno(file), fileno(stdout)) >= 0);
+        load("log() log('value',3.0,2.5,nil,true,false,object(),"
+             "setmetatable({}, {__tostring=function() error('called') end})) "
+             "log(string.rep('x',1025)) log(string.rep('y',1024))");
+        int restored = dup2(saved, fileno(stdout));
+        close(saved);
+        CHECK(restored >= 0 && !player.paused);
+        rewind(file);
+        CHECK(fgets(line, sizeof line, file) && !strcmp(line, "\n"));
+        CHECK(fgets(line, sizeof line, file) &&
+              !strcmp(line, "value 3 2.5 nil true false table table\n"));
+        CHECK(fgets(line, sizeof line, file) && strspn(line, "x") == 1021 &&
+              !strcmp(line + 1021, "...\n"));
+        CHECK(fgets(line, sizeof line, file) && strspn(line, "y") == 1024 &&
+              !strcmp(line + 1024, "\n"));
+    }
+    fclose(file);
+    remove_file("log.txt");
+}
+
+static void test_button_pressed(void)
+{
+    memset(stub_held, 0, sizeof stub_held);
+    load("local step=0 function update() step=step+1 "
+         "local pressed=step==1 or step==4 "
+         "assert(button_pressed('a')==pressed and button_pressed('a')==pressed) "
+         "assert(button('a')==(step~=3) and not button_pressed('b')) end");
+    stub_held[CW_A] = true;
+    player_frame(&player, STEP);
+    CHECK(!player.paused && cw_core_button_pressed(&player.core, CW_A));
+    player_frame(&player, STEP);
+    CHECK(!player.paused && !cw_core_button_pressed(&player.core, CW_A));
+    stub_held[CW_A] = false;
+    player_frame(&player, STEP);
+    stub_held[CW_A] = true;
+    player_frame(&player, STEP);
+    CHECK(!player.paused && cw_core_button_pressed(&player.core, CW_A));
+    player_frame(&player, STEP);
+    player_reload(&player);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && cw_core_button_pressed(&player.core, CW_A));
+    stub_held[CW_A] = false;
+    load("button_pressed('jump')");
+    CHECK(error_is("main.lua", 1, "unknown button \"jump\""));
 }
 
 /* Keep exercising the original quick-script starter alongside the sprite game. */
@@ -1036,6 +1101,8 @@ int main(int argc, char **argv)
         {"starter game", test_starter},
         {"Wii suite", test_wii_suite},
         {"quick script", test_quick_script},
+        {"log", test_log},
+        {"button_pressed", test_button_pressed},
         {"objects", test_objects},
         {"callbacks", test_callbacks},
         {"object edges", test_object_edges},

@@ -12,6 +12,10 @@ type ColorName =
 
 /** True while a virtual gamepad button is held down. */
 declare function button(name: ButtonName): boolean;
+/** True only on the first step of a press. */
+declare function buttonPressed(name: ButtonName): boolean;
+/** Print a space-separated line to the development terminal. */
+declare function log(...values: unknown[]): void;
 /** Set the color drawn behind all sprites from now on. */
 declare function background(color: ColorName): void;
 /** Fill the whole screen. Only works inside draw(). */

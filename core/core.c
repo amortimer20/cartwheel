@@ -83,6 +83,7 @@ void cw_reset(CwCore *core, const CwProfile *profile, int width, int height)
 
 void cw_begin_step(CwCore *core, const bool held[CW_BUTTON_COUNT])
 {
+    memcpy(core->prev_buttons, core->held, sizeof core->held);
     memcpy(core->held, held, sizeof core->held);
 }
 
@@ -101,6 +102,19 @@ bool cw_button(CwCore *core, const char *name, bool *held)
     int i = find_name(core, "button", name, button_names, CW_BUTTON_COUNT);
     if (i < 0) return false;
     *held = core->held[i];
+    return true;
+}
+
+bool cw_core_button_pressed(const CwCore *core, CwButton btn)
+{
+    return (unsigned)btn < CW_BUTTON_COUNT && core->held[btn] && !core->prev_buttons[btn];
+}
+
+bool cw_button_pressed(CwCore *core, const char *name, bool *pressed)
+{
+    int i = find_name(core, "button", name, button_names, CW_BUTTON_COUNT);
+    if (i < 0) return false;
+    *pressed = cw_core_button_pressed(core, (CwButton)i);
     return true;
 }
 

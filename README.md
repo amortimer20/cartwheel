@@ -83,6 +83,8 @@ ctest --test-dir build --output-on-failure
 
 The first configure downloads raylib. Add `-DCARTWHEEL_DESKTOP=OFF` to build only the headless tests, without raylib.
 
+In Lua, `button("a")` stays true while held. Use `if button_pressed("a") then log("jump", x) end` in `update()` to print once per press in the desktop terminal. CartScript calls this `buttonPressed("a")`.
+
 | Virtual button | Keys |
 |---|---|
 | `left` `right` `up` `down` | Arrow keys or WASD |

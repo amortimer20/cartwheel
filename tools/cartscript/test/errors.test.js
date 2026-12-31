@@ -144,6 +144,8 @@ table("the web and Node do not exist", ["console", "window", "document", "setTim
   "JSON", "Object", "Date", "Map", "parseInt"].map(name => [`${name}.x;`, new RegExp(`Cannot find name|only refers to a type`)]));
 
 table("the Cartwheel API is typed", [
+  ["console.log(1);", /Use log\(\.\.\.\)/],
+  ["buttonPressed(\"jump\");", /not assignable/],
   ["clear(\"goldd\");", /not assignable/],
   ["button(\"jump\");", /not assignable/],
   ["play_sound(\"a.wav\");", /Cannot find name 'play_sound'/],

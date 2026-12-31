@@ -363,6 +363,56 @@ static int l_rect(lua_State *L)
     return check_core(L, cw_rect(get_script(L)->core, x, y, w, h, color));
 }
 
+/* Only convert primitive values. luaL_tolstring could invoke user __tostring. */
+static int l_log(lua_State *L)
+{
+    char line[1024];
+    size_t used = 0;
+    int count = lua_gettop(L);
+    for (int i = 1; i <= count; i++) {
+        const char *value;
+        size_t length;
+        int type = lua_type(L, i);
+        if (type == LUA_TNUMBER || type == LUA_TSTRING) {
+            if (type == LUA_TNUMBER && !lua_isinteger(L, i)) {
+                int exact;
+                lua_Integer n = lua_tointegerx(L, i, &exact);
+                if (exact) {
+                    lua_pushinteger(L, n);
+                    lua_replace(L, i);
+                }
+            }
+            value = lua_tolstring(L, i, &length);
+        } else {
+            value = type == LUA_TBOOLEAN ? (lua_toboolean(L, i) ? "true" : "false")
+                                         : lua_typename(L, type);
+            length = strlen(value);
+        }
+        if (i > 1) line[used++] = ' ';
+        size_t room = sizeof line - used;
+        size_t copy = length < room ? length : room;
+        memcpy(line + used, value, copy);
+        used += copy;
+        if (length > room || (used == sizeof line && i < count)) {
+            memcpy(line + used - 3, "...", 3);
+            break;
+        }
+    }
+    fwrite(line, 1, used, stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+    return 0;
+}
+
+static int l_button_pressed(lua_State *L)
+{
+    bool pressed = false;
+    const char *name = luaL_checkstring(L, 1);
+    check_core(L, cw_button_pressed(get_script(L)->core, name, &pressed));
+    lua_pushboolean(L, pressed);
+    return 1;
+}
+
 static int l_button(lua_State *L)
 {
     bool held = false;
@@ -579,6 +629,8 @@ static int setup(lua_State *L)
     lua_register(L, "clear", l_clear);
     lua_register(L, "rect", l_rect);
     lua_register(L, "button", l_button);
+    lua_register(L, "button_pressed", l_button_pressed);
+    lua_register(L, "log", l_log);
     lua_register(L, "play_sound", l_play_sound);
     lua_register(L, "play_music", l_play_music);
     lua_register(L, "stop_music", l_stop_music);
