@@ -18,6 +18,6 @@ Hobby retro-console game engine. Read `docs/architecture.md` before proposing de
 
 ## Next step
 
-The desktop dev player works (see README for building and testing). `GameObject`/Component support, sprites and audio are in place. Next, validate on Wii in Dolphin.
+The desktop dev player and Wii port (validated in Dolphin) both work with `GameObject`/Component support, sprites, colliders, and WAV/OGG audio. Next: build the developer's first small game (driving new engine features as needed) and validate on real Wii hardware.
 
-This checkout is on Windows (`C:\Users\agm20\Workspace\cartwheel`), also accessible from WSL2. Build tools (CMake, C compiler, devkitPPC, Dolphin) need to be checked/installed before building.
+This checkout is on Windows (`C:\Users\agm20\Workspace\cartwheel`), also accessible from WSL2. Windows has Visual Studio MSVC, CMake, Ninja, and Dolphin; WSL2 has `podman` with `docker.io/devkitpro/devkitppc:latest` for building Wii `.dol` files.
