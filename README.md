@@ -66,6 +66,10 @@ stop_music()
 - For the Wii, use mono or stereo files with sample rates up to 144 kHz.
 - Audio pauses on a script error and stops on reload.
 
+### CartScript
+
+Games can also be written in CartScript, a small, strict subset of TypeScript that compiles to the same Lua. It needs [Node.js](https://nodejs.org) on your PC, not on the console. See [tools/cartscript](tools/cartscript/README.md) and `games/starter_ts/`.
+
 ## Build and run
 
 On Windows you need Visual Studio (C++ workload), CMake, Ninja and Git. In an "x64 Native Tools Command Prompt":

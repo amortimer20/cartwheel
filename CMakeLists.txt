@@ -107,7 +107,7 @@ enable_testing()
 add_executable(cartwheel_tests tests/test_core_and_lua.c platform/desktop/file_watch.c)
 target_link_libraries(cartwheel_tests PRIVATE cartwheel_options cartwheel_player)
 set(test_game_dir ${CMAKE_CURRENT_BINARY_DIR}/test_game)
-file(MAKE_DIRECTORY ${test_game_dir}/sub)
+file(MAKE_DIRECTORY ${test_game_dir}/sub ${test_game_dir}/.cartwheel/sub)
 add_test(NAME core_and_lua
   COMMAND cartwheel_tests ${CMAKE_CURRENT_SOURCE_DIR}/games/starter ${test_game_dir}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/wii_suite)

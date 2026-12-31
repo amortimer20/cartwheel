@@ -1,5 +1,7 @@
 /build/
 /build-wii*/
+/tools/cartscript/node_modules/
+.cartwheel/
 *.o
 *.elf
 *.dol

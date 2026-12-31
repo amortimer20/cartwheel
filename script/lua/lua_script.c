@@ -16,7 +16,7 @@
 #include "lualib.h"
 
 #define OBJECT_FILE "cartwheel/object.lua"
-#define ENTRY_FILE "main.lua"
+#define COMPILED_DIR ".cartwheel"    /* written by tools/cartscript */
 #define HOOK_INTERVAL 1000           /* instructions between stuck-script checks */
 #define MODULES "cartwheel.modules"  /* registry table: results of require() */
 
@@ -24,6 +24,7 @@ struct Script {
     lua_State *L;                    /* the main Lua thread */
     CwCore *core;
     char game_dir[CW_PATH_MAX];
+    bool compiled;                   /* CartScript: run COMPILED_DIR, report .ts names */
     size_t memory_used;
     int instructions_left;
     bool stopped;                    /* ran too long; this VM may not continue */
@@ -59,12 +60,16 @@ static void *limited_alloc(void *user, void *ptr, size_t old_size, size_t new_si
 
 /* ---- Errors ---- */
 
-/* Split Lua's "main.lua:12: message" into its parts. */
+/* Split Lua's "main.lua:12: message" into its parts. Compiled CartScript keeps
+ * its line numbers and is loaded under its .ts name, as in "main.ts:12: ". */
 static bool split_location(const char *text, CwError *error)
 {
-    const char *extension = strstr(text, ".lua:");
-    if (!extension) return false;
-    size_t length = (size_t)(extension - text) + 4;
+    const char *colon = strchr(text, ':');
+    if (!colon) return false;
+    size_t length = (size_t)(colon - text);
+    if (!(length > 4 && !strncmp(colon - 4, ".lua", 4))
+        && !(length > 3 && !strncmp(colon - 3, ".ts", 3)))
+        return false;
     if (length >= sizeof error->file || strcspn(text, " \t\r\n") < length)
         return false;
 
@@ -204,13 +209,15 @@ static const char *read_chunk(lua_State *L, void *user, size_t *size)
     return data;
 }
 
-/* Push the compiled file as a function, or raise an error. `path` is relative
- * to the game folder. */
-static void load_game_file(lua_State *L, const char *path)
+/* Push a script file as a function, or raise an error. `module` is its path in
+ * the game folder without the extension. */
+static void load_game_file(lua_State *L, const char *module)
 {
-    const char *full_path =
-        lua_pushfstring(L, "%s/%s", get_script(L)->game_dir, path);
-    const char *chunk_name = lua_pushfstring(L, "@%s", path);
+    const Script *s = get_script(L);
+    const char *full_path = lua_pushfstring(L, "%s/%s%s.lua", s->game_dir,
+                                            s->compiled ? COMPILED_DIR "/" : "", module);
+    const char *chunk_name = lua_pushfstring(L, "@%s%s", module,
+                                             s->compiled ? ".ts" : ".lua");
 
     Reader reader = {.file = fopen(full_path, "rb")};
     if (!reader.file) luaL_error(L, "could not open %s", full_path);
@@ -263,7 +270,6 @@ static int l_require(lua_State *L)
     if (!lua_isnil(L, -1)) return 1;
 
     luaL_gsub(L, name, ".", "/");
-    lua_pushfstring(L, "%s.lua", lua_tostring(L, -1));
     load_game_file(L, lua_tostring(L, -1));
 
     lua_pushlightuserdata(L, &loading);
@@ -597,11 +603,12 @@ static int setup(lua_State *L)
 
 static int run_entry(lua_State *L)
 {
-    load_game_file(L, ENTRY_FILE);
+    load_game_file(L, "main");
     lua_call(L, 0, 0);
     if (!get_script(L)->core->object_count && lua_getglobal(L, "update") == LUA_TNIL
         && lua_getglobal(L, "draw") == LUA_TNIL)
-        return luaL_error(L, ENTRY_FILE " needs an update() or draw() function");
+        return luaL_error(L, "%s needs an update() or draw() function",
+                          get_script(L)->compiled ? "main.ts" : "main.lua");
     return 0;
 }
 
@@ -627,6 +634,72 @@ static int run_events(lua_State *L)
 
 static int run_draw(lua_State *L) { return call_if_defined(L, "draw"); }
 
+/* ---- CartScript ---- */
+
+static FILE *open_game_file(const char *game_dir, const char *name)
+{
+    char path[CW_PATH_MAX + 32];
+    snprintf(path, sizeof path, "%s/%s", game_dir, name);
+    return fopen(path, "rb");
+}
+
+static bool game_file_exists(const char *game_dir, const char *name)
+{
+    FILE *file = open_game_file(game_dir, name);
+    if (file) fclose(file);
+    return file != NULL;
+}
+
+/* The compiler leaves its first error in a file: the .ts name, the line number,
+ * then the message. True if there is one. */
+static bool read_compile_error(const char *game_dir, CwError *error)
+{
+    FILE *file = open_game_file(game_dir, COMPILED_DIR "/error.txt");
+    if (!file) return false;
+
+    char text[sizeof error->file + sizeof error->message + 16];
+    size_t size = fread(text, 1, sizeof text - 1, file);
+    fclose(file);
+    text[size] = '\0';
+
+    snprintf(error->message, sizeof error->message, "CartScript could not compile the game");
+    char *line = strchr(text, '\n');
+    char *message = line ? strchr(line + 1, '\n') : NULL;
+    if (!message) return true;
+    *line++ = *message++ = '\0';
+    text[strcspn(text, "\r")] = '\0';
+    size_t length = strlen(message);
+    while (length > 0 && isspace((unsigned char)message[length - 1])) message[--length] = '\0';
+    snprintf(error->file, sizeof error->file, "%.*s", (int)sizeof error->file - 1, text);
+    if (length > 0)
+        snprintf(error->message, sizeof error->message, "%.*s",
+                 (int)sizeof error->message - 1, message);
+
+    char *end;
+    long number = strtol(line, &end, 10);   /* LONG_MAX if it is too big */
+    if (end != line && (*end == '\0' || *end == '\r') && number > 0 && number < INT_MAX)
+        error->line = (int)number;
+    return true;
+}
+
+/* Decide between plain Lua and compiled CartScript. False if there is nothing
+ * to run because of a compile error or a missing compile. */
+static bool find_scripts(Script *s, CwError *error)
+{
+    if (read_compile_error(s->game_dir, error)) return false;
+
+    bool has_source = game_file_exists(s->game_dir, "main.ts");
+    if (!has_source && game_file_exists(s->game_dir, "main.lua")) return true;
+    s->compiled = game_file_exists(s->game_dir, COMPILED_DIR "/main.lua");
+    if (!has_source || s->compiled) return true;
+
+    snprintf(error->file, sizeof error->file, "main.ts");
+    snprintf(error->message, sizeof error->message,
+             "This CartScript game has not been compiled yet. Run \"cartscript dev\" "
+             "or \"cartscript build\" on the game folder.");
+    return false;
+}
+
 /* ---- script.h ---- */
 
 Script *script_open(CwCore *core, const char *game_dir, CwError *error)
@@ -647,7 +720,7 @@ Script *script_open(CwCore *core, const char *game_dir, CwError *error)
     *(Script **)lua_getextraspace(s->L) = s;
     lua_sethook(s->L, on_count, LUA_MASKCOUNT, HOOK_INTERVAL);
 
-    if (!run_protected(s, setup, error) || !run_protected(s, run_entry, error)) {
+    if (!find_scripts(s, error) || !run_protected(s, setup, error) || !run_protected(s, run_entry, error)) {
         script_close(s);
         return NULL;
     }

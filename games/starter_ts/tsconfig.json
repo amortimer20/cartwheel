@@ -1,0 +1,5 @@
+{
+  // For your editor only. The path must lead to tools/cartscript in the engine repo.
+  "extends": "../../tools/cartscript/tsconfig.base.json",
+  "include": ["**/*.ts", "../../tools/cartscript/cartwheel.d.ts"]
+}

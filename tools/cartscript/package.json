@@ -1,0 +1,10 @@
+{
+  "name": "cartscript",
+  "version": "1.0.0",
+  "description": "Compiles CartScript, a small strict TypeScript subset, to Lua 5.4 for Cartwheel",
+  "private": true,
+  "type": "module",
+  "bin": { "cartscript": "bin/cartscript.js" },
+  "scripts": { "test": "node --test \"test/*.test.js\"" },
+  "dependencies": { "typescript": "~6.0.2" }
+}

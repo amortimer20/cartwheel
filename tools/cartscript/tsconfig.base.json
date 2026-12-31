@@ -1,0 +1,16 @@
+{
+  // The one place CartScript's type-checking options live. The compiler reads this
+  // file, and each game's tsconfig.json extends it so editors show the same errors.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "noLib": true,
+    "types": [],
+    "strict": true,
+    "noImplicitReturns": true,
+    "allowUnreachableCode": false,
+    "noEmit": true
+  }
+}

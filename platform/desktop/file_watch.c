@@ -21,6 +21,12 @@
 
 static uint64_t scan(const char *dir, int depth);
 
+/* Hidden files, "." and ".." are skipped, but not CartScript's output. */
+static bool is_skipped(const char *name)
+{
+    return name[0] == '.' && strcmp(name, ".cartwheel") != 0;
+}
+
 static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size)
 {
     const unsigned char *bytes = data;   /* FNV-1a */
@@ -37,7 +43,8 @@ static uint64_t visit(const char *dir, const char *name, bool is_dir,
 
     static const char *const watched[] = {".lua", ".png", ".wav", ".ogg", ".ini"};
     const char *extension = strrchr(name, '.');
-    bool found = false;
+    /* CartScript reports compile errors in .cartwheel/error.txt. */
+    bool found = strcmp(name, "error.txt") == 0;
     for (size_t i = 0; extension && i < sizeof watched / sizeof watched[0]; i++)
         if (strcmp(extension, watched[i]) == 0) found = true;
     if (!found) return 0;
@@ -57,7 +64,7 @@ static uint64_t scan(const char *dir, int depth)
     HANDLE find = FindFirstFileA(pattern, &entry);
     if (find == INVALID_HANDLE_VALUE) return 0;
     do {
-        if (entry.cFileName[0] == '.') continue;
+        if (is_skipped(entry.cFileName)) continue;
         uint64_t modified = (uint64_t)entry.ftLastWriteTime.dwHighDateTime << 32
                           | entry.ftLastWriteTime.dwLowDateTime;
         uint64_t size = (uint64_t)entry.nFileSizeHigh << 32 | entry.nFileSizeLow;
@@ -71,7 +78,7 @@ static uint64_t scan(const char *dir, int depth)
     for (struct dirent *entry; (entry = readdir(handle)) != NULL;) {
         char path[PATH_SIZE];
         struct stat info;
-        if (entry->d_name[0] == '.') continue;
+        if (is_skipped(entry->d_name)) continue;
         if (snprintf(path, sizeof path, "%s/%s", dir, entry->d_name) >= (int)sizeof path
             || stat(path, &info) != 0)
             continue;

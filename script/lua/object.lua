@@ -2,11 +2,57 @@
 local create, read, write, destroy, sprite, collider, next_collision = ...
 local type = type
 local setmetatable, pairs, error = setmetatable, pairs, error
+local tostring, remove = tostring, table.remove
+local math_type, tointeger = math.type, math.tointeger
 local records, by_id, components, pending = {}, {}, {}, {}
 local methods = {}
 
+-- Component names, for error messages. Instances look up missing fields in their
+-- component, so a name stored there would show up as a field of every instance.
+local kind_names = setmetatable({}, { __mode = "k" })
+
 function component(name)
-  return { name = name }
+  local kind = {}
+  kind_names[kind] = name
+  return kind
+end
+
+-- What compiled CartScript (tools/cartscript/) needs beyond the normal API.
+Component = component("Component")
+function Component.__init() end
+
+function __class(name, base)
+  return setmetatable(component(name), { __index = base })
+end
+
+-- list[index] = value, counting from 0. Lua would accept any index and leave gaps.
+function __set(list, index, value)
+  if index < 0 or index >= #list or index % 1 ~= 0 then
+    error("cannot set item " .. __str(index) .. ": the array has " .. #list .. " items"
+      .. (index == #list and ". Use push() to add one" or ""), 2)
+  end
+  if value == nil then error("an array item was set to undefined", 2) end
+  list[index + 1] = value
+end
+
+function __push(list, value)
+  if value == nil then error("push() was given undefined", 2) end
+  list[#list + 1] = value
+end
+
+function __remove_at(list, index)
+  if index < 0 or index >= #list or index % 1 ~= 0 then
+    error("removeAt(" .. __str(index) .. "): the array has " .. #list .. " items", 2)
+  end
+  return remove(list, index + 1)
+end
+
+-- Text for a value inside a string, without the ".0" Lua adds to whole floats.
+function __str(value)
+  if math_type(value) == "float" and value % 1 == 0 and value > -2^53 and value < 2^53 then
+    value = tointeger(value)
+  end
+  return tostring(value)
 end
 
 local SpriteType, ColliderType = component("Sprite"), component("Collider")
@@ -35,7 +81,7 @@ end
 function methods:add(kind, props)
   local r = record(self)
   if type(kind) ~= "table" then error("expected a component", 2) end
-  if r[kind] then error("component already attached", 2) end
+  if r[kind] then error("component already attached: " .. tostring(kind_names[kind] or "unnamed"), 2) end
   props = props or {}
   local instance
   if kind == SpriteType then
@@ -45,10 +91,10 @@ function methods:add(kind, props)
     instance = proxy(r, { ox = true, oy = true, w = true, h = true })
     collider(r.id, props.ox or 0, props.oy or 0, props.w, props.h)
   else
-    local data = {}
-    for k, v in pairs(props) do data[k] = v end
-    data.object = self
-    instance = setmetatable(data, { __index = kind })
+    instance = setmetatable({ object = self }, { __index = kind })
+    if kind.__init then kind.__init(instance) end   -- CartScript field values
+    for k, v in pairs(props) do instance[k] = v end
+    instance.object = self
     local c = { owner = r, instance = instance }
     components[#components + 1], r.callbacks[#r.callbacks + 1] = c, c
   end

@@ -104,6 +104,21 @@ static void write_file(const char *name, const char *text)
     write_bytes(name, text, strlen(text));
 }
 
+static void remove_file(const char *name)
+{
+    char path[CW_PATH_MAX + 64];
+    snprintf(path, sizeof path, "%s/%s", game_dir, name);
+    remove(path);
+}
+
+/* Return the scratch game to plain Lua. */
+static void remove_cartscript(void)
+{
+    remove_file("main.ts");
+    remove_file(".cartwheel/main.lua");
+    remove_file(".cartwheel/error.txt");
+}
+
 /* Save a new main.lua and reload, as the desktop player does. */
 static void load(const char *script)
 {
@@ -782,6 +797,169 @@ static void test_require(void)
     CHECK(error_is("main.lua", 2, "missing.lua"));
 }
 
+/* These write what tools/cartscript would, so they need no Node. */
+static void load_compiled(const char *script)
+{
+    write_file(".cartwheel/main.lua", script);
+    player_reload(&player);
+}
+
+static void test_cartscript_loading(void)
+{
+    /* A plain main.lua wins over leftover output, until there is a main.ts. */
+    write_file("main.lua", "function update() end function draw() rect(1,0,1,1,'red') end");
+    load_compiled("function update() end function draw() rect(2,0,1,1,'red') end");
+    player_frame(&player, STEP);
+    CHECK(!player.paused && draw_at(0)->x == 1);
+    write_file("main.ts", "");
+    player_reload(&player);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && draw_at(0)->x == 2);
+
+    /* On an SD card there may be only the output. */
+    remove_file("main.lua");
+    remove_file("main.ts");
+    player_reload(&player);
+    player_frame(&player, STEP);
+    CHECK(!player.paused && draw_at(0)->x == 2);
+
+    write_file("main.ts", "");
+    remove_file(".cartwheel/main.lua");
+    player_reload(&player);
+    CHECK(error_is("main.ts", 0, "cartscript dev") && strstr(player.error.message, "cartscript build"));
+    load_compiled("local x = 1");
+    CHECK(player.paused && strstr(player.error.message, "main.ts needs an update()"));
+
+    /* Errors name the .ts file, with the line from the Lua. */
+    load_compiled("\n\nerror('oops')");
+    CHECK(error_is("main.ts", 3, "oops"));
+    load_compiled("\nlocal = 5");
+    CHECK(error_is("main.ts", 2, "expected"));
+    load_compiled("function update()\n\n\n  rect(1, 1, 1, 1, 'red')\nend");
+    player_frame(&player, STEP);
+    CHECK(error_is("main.ts", 4, "inside draw()"));
+    load_compiled("function update()\n while true do end\nend");
+    player_frame(&player, STEP);
+    CHECK(error_is("main.ts", 2, "too long"));
+
+    write_file(".cartwheel/sub/helper.lua",
+               "local function fail()\n  error('deep')\nend\nreturn { fail = fail, value = 7 }");
+    load_compiled("local helper = require('sub.helper')\nassert(helper.value == 7)\nhelper.fail()");
+    CHECK(error_is("sub/helper.ts", 2, "deep"));
+    load_compiled("\nrequire('thing')");
+    CHECK(error_is("main.ts", 2, "could not open"));
+    remove_cartscript();
+}
+
+static void test_cartscript_compile_error(void)
+{
+    write_file("main.lua", good_script);
+    write_file("main.ts", "");
+    load_compiled(good_script);
+    CHECK(!player.paused);
+
+    uint64_t before = file_watch_signature(game_dir);
+    write_file(".cartwheel/error.txt", "enemies/slime.ts\n12\nuse '===' instead of '=='\n");
+    CHECK(file_watch_signature(game_dir) != before);
+    player_reload(&player);
+    CHECK(error_is("enemies/slime.ts", 12, "use '===' instead of '=='"));
+    CHECK(player.error.message[strlen(player.error.message) - 1] == '\'');
+    player_frame(&player, STEP);
+    CHECK(stub_showed_error);
+
+    write_file(".cartwheel/error.txt", "main.ts\r\n3\r\nfirst\r\nsecond\r\n");
+    player_reload(&player);
+    CHECK(error_is("main.ts", 3, "first\r\nsecond"));
+    write_file(".cartwheel/error.txt", "");
+    player_reload(&player);
+    CHECK(player.paused && strstr(player.error.message, "could not compile"));
+
+    static const char *const bad_lines[] = {"-4", "0", "x", "", "7x", "2147483648", "99999999999999999999"};
+    for (size_t i = 0; i < sizeof bad_lines / sizeof bad_lines[0]; i++) {
+        char bad[64];
+        snprintf(bad, sizeof bad, "main.ts\n%s\noops\n", bad_lines[i]);
+        write_file(".cartwheel/error.txt", bad);
+        player_reload(&player);
+        CHECK(error_is("main.ts", 0, "oops"));
+    }
+    write_file(".cartwheel/error.txt", "main.ts\n3\n \n");
+    player_reload(&player);
+    CHECK(error_is("main.ts", 3, "could not compile"));
+
+    char text[2048] = "main.ts\n1\n";
+    memset(text + strlen(text), 'x', 1500);
+    write_file(".cartwheel/error.txt", text);
+    player_reload(&player);
+    CHECK(error_is("main.ts", 1, "xxx")
+          && strlen(player.error.message) == sizeof player.error.message - 1);
+
+    remove_file(".cartwheel/error.txt");
+    CHECK(file_watch_signature(game_dir) == before);
+    player_reload(&player);
+    CHECK(!player.paused);
+    before = file_watch_signature(game_dir);
+    write_file(".cartwheel/main.lua", "-- recompiled");
+    CHECK(file_watch_signature(game_dir) != before);
+    remove_cartscript();
+}
+
+static void test_cartscript_runtime(void)
+{
+    expect_script_passes(
+        "local Enemy = __class('Enemy', Component)\n"
+        "function Enemy.__init(self) self.hits = {} self.hp = 3 self.x0 = self.object.x end\n"
+        "function Enemy:hurt() self.hp = self.hp - 1 return self.hp end\n"
+        "local Boss = __class('Boss', Enemy)\n"
+        "function Boss.__init(self) Enemy.__init(self) self.hp = 10 end\n"
+        "local Bare = __class('Bare', Component)\n"
+        "local o, p = object(5, 0), object(6, 0)\n"
+        "local a, b = o:add(Enemy), p:add(Enemy, { hp = 8 })\n"
+        "assert(a.hp == 3 and b.hp == 8 and a.x0 == 5 and b.x0 == 6)\n"
+        "assert(a.hits ~= b.hits and a.object == o and b.object == p)\n"
+        "local c = o:add(Boss)\n"
+        "assert(c.hp == 10 and c.hits ~= a.hits and c:hurt() == 9 and a.hp == 3)\n"
+        "assert(o:get(Boss) == c and o:get(Enemy) == a and p:get(Boss) == nil)\n"
+        "assert(o:add(Bare).object == o)");
+    expect_script_passes(
+        "local list = {}\n"
+        "__push(list, 'a') __push(list, 'b') __push(list, 'c')\n"
+        "assert(__remove_at(list, 0) == 'a' and #list == 2 and list[1] == 'b')\n"
+        "for _, i in ipairs{-1, 2, 0.5} do assert(not pcall(__remove_at, list, i)) end\n"
+        "assert(not pcall(__push, list, nil) and #list == 2)\n"
+        "assert(__str(3.0) == '3' and __str(6 / 2) == '3' and __str(0.5) == '0.5')\n"
+        "assert(__str(-0.0) == '0' and __str(true) == 'true' and __str('x') == 'x')\n"
+        "assert(__str(1e300) == '1e+300' and __str(1/0) == 'inf')\n"
+        "function update() end");
+    expect_script_passes(
+        "local list = {'a', 'b'}\n"
+        "__set(list, 0, 'c') __set(list, 1.0, 'd')\n"
+        "assert(list[1] == 'c' and list[2] == 'd' and #list == 2)\n"
+        "for _, i in ipairs{-1, 2, 7, 0.5, 1/0, 0/0} do\n"
+        "  assert(not pcall(__set, list, i, 'x'))\n"
+        "end\n"
+        "assert(not pcall(__set, list, 0, nil) and not pcall(__set, {}, 0, 'x'))\n"
+        "local n = 0 for _ in pairs(list) do n = n + 1 end\n"
+        "assert(n == 2 and list[1] == 'c' and list[2] == 'd')\n"
+        "function update() end");
+    load("local list = {1}\n__set(list, -1, 5)");
+    CHECK(error_is("main.lua", 2, "cannot set item -1: the array has 1 items"));
+    load("local list = {1}\n\n__set(list, 1, 5)");
+    CHECK(error_is("main.lua", 3, "Use push() to add one"));
+
+    /* A component's name must not look like a field of its instances. */
+    expect_script_passes(
+        "local A = __class('A', Component)\n"
+        "local B = __class('B', A)\n"
+        "local P = component('P')\n"
+        "local o = object()\n"
+        "assert(o:add(A).name == nil and o:add(B).name == nil and o:add(P).name == nil)\n"
+        "assert(object():add(A, { name = 'x' }).name == 'x')");
+    load("local A, o = __class('Enemy', Component), object()\no:add(A) o:add(A)");
+    CHECK(error_is("main.lua", 2, "component already attached: Enemy"));
+    load("local list = {}\n__remove_at(list, 0)");
+    CHECK(error_is("main.lua", 2, "the array has 0 items"));
+}
+
 static void test_settings(void)
 {
     write_file("main.lua", good_script);
@@ -849,6 +1027,7 @@ int main(int argc, char **argv)
     starter_dir = argv[1];
     game_dir = argv[2];
     suite_dir = argv[3];
+    remove_cartscript();         /* in case an earlier run stopped halfway */
     write_file("game.ini", "");
     write_file("main.lua", good_script);
     player_init(&player, game_dir);
@@ -872,6 +1051,9 @@ int main(int argc, char **argv)
         {"memory limit", test_memory_limit},
         {"sandbox", test_sandbox},
         {"require", test_require},
+        {"CartScript loading", test_cartscript_loading},
+        {"CartScript compile errors", test_cartscript_compile_error},
+        {"CartScript runtime", test_cartscript_runtime},
         {"game.ini", test_settings},
         {"file watching", test_file_watch},
         {"many reloads", test_many_reloads},
